@@ -1,0 +1,213 @@
+{
+  "name": "kiq",
+  "version": "0.0.0",
+  "description": "Typed job queue for Postgres, Redis, DynamoDB and SQS, with Bull and BullMQ compatible APIs",
+  "license": "MIT",
+  "author": "Val",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vonsteer/kiq.git"
+  },
+  "keywords": [
+    "queue",
+    "job",
+    "worker",
+    "bull",
+    "bullmq",
+    "sqs",
+    "dynamodb",
+    "postgres",
+    "redis",
+    "nestjs"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./postgres": {
+      "import": {
+        "types": "./dist/backends/postgres/index.d.ts",
+        "default": "./dist/backends/postgres/index.js"
+      },
+      "require": {
+        "types": "./dist/backends/postgres/index.d.cts",
+        "default": "./dist/backends/postgres/index.cjs"
+      }
+    },
+    "./redis": {
+      "import": {
+        "types": "./dist/backends/redis/index.d.ts",
+        "default": "./dist/backends/redis/index.js"
+      },
+      "require": {
+        "types": "./dist/backends/redis/index.d.cts",
+        "default": "./dist/backends/redis/index.cjs"
+      }
+    },
+    "./dynamodb": {
+      "import": {
+        "types": "./dist/backends/dynamodb/index.d.ts",
+        "default": "./dist/backends/dynamodb/index.js"
+      },
+      "require": {
+        "types": "./dist/backends/dynamodb/index.d.cts",
+        "default": "./dist/backends/dynamodb/index.cjs"
+      }
+    },
+    "./sqs": {
+      "import": {
+        "types": "./dist/backends/sqs/index.d.ts",
+        "default": "./dist/backends/sqs/index.js"
+      },
+      "require": {
+        "types": "./dist/backends/sqs/index.d.cts",
+        "default": "./dist/backends/sqs/index.cjs"
+      }
+    },
+    "./s3": {
+      "import": {
+        "types": "./dist/payloads/s3.d.ts",
+        "default": "./dist/payloads/s3.js"
+      },
+      "require": {
+        "types": "./dist/payloads/s3.d.cts",
+        "default": "./dist/payloads/s3.cjs"
+      }
+    },
+    "./bull": {
+      "import": {
+        "types": "./dist/compat/bull/index.d.ts",
+        "default": "./dist/compat/bull/index.js"
+      },
+      "require": {
+        "types": "./dist/compat/bull/index.d.cts",
+        "default": "./dist/compat/bull/index.cjs"
+      }
+    },
+    "./bullmq": {
+      "import": {
+        "types": "./dist/compat/bullmq/index.d.ts",
+        "default": "./dist/compat/bullmq/index.js"
+      },
+      "require": {
+        "types": "./dist/compat/bullmq/index.d.cts",
+        "default": "./dist/compat/bullmq/index.cjs"
+      }
+    },
+    "./nestjs/bull": {
+      "import": {
+        "types": "./dist/compat/nestjs/bull.d.ts",
+        "default": "./dist/compat/nestjs/bull.js"
+      },
+      "require": {
+        "types": "./dist/compat/nestjs/bull.d.cts",
+        "default": "./dist/compat/nestjs/bull.cjs"
+      }
+    },
+    "./nestjs/bullmq": {
+      "import": {
+        "types": "./dist/compat/nestjs/bullmq.d.ts",
+        "default": "./dist/compat/nestjs/bullmq.js"
+      },
+      "require": {
+        "types": "./dist/compat/nestjs/bullmq.d.cts",
+        "default": "./dist/compat/nestjs/bullmq.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "check": "tsc --noEmit && biome check .",
+    "format": "biome check --write .",
+    "build": "tsup",
+    "test": "vitest run --project unit --typecheck",
+    "test:int": "vitest run --project int",
+    "test:diff": "vitest run --project diff",
+    "test:soak": "tsup && vitest run --project soak",
+    "example": "tsup && tsup examples/webhook-delivery/main.ts --no-config --format esm --out-dir examples/dist && node examples/dist/main.js",
+    "check:package": "publint && attw --pack . --profile node16"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.0.0",
+    "@aws-sdk/client-s3": "^3.0.0",
+    "@aws-sdk/client-sqs": "^3.0.0",
+    "@aws-sdk/lib-dynamodb": "^3.0.0",
+    "@nestjs/common": "^10.0.0 || ^11.0.0 || ^12.0.0",
+    "@nestjs/core": "^10.0.0 || ^11.0.0 || ^12.0.0",
+    "ioredis": "^5.0.0 || ^6.0.0",
+    "pg": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-dynamodb": {
+      "optional": true
+    },
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/client-sqs": {
+      "optional": true
+    },
+    "@aws-sdk/lib-dynamodb": {
+      "optional": true
+    },
+    "@nestjs/common": {
+      "optional": true
+    },
+    "@nestjs/core": {
+      "optional": true
+    },
+    "ioredis": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "cron-parser": "^5.12.1"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@aws-sdk/client-dynamodb": "^3.1199.0",
+    "@aws-sdk/client-s3": "^3.1199.0",
+    "@aws-sdk/client-sqs": "^3.1199.0",
+    "@aws-sdk/lib-dynamodb": "^3.1199.0",
+    "@biomejs/biome": "^2.6.12",
+    "@changesets/cli": "^3.2.0",
+    "@nestjs/bull": "^12.1.0",
+    "@nestjs/bullmq": "^12.1.0",
+    "@nestjs/common": "^12.8.0",
+    "@nestjs/core": "^12.8.0",
+    "@nestjs/testing": "^12.8.0",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "bull": "^4.16.5",
+    "bullmq": "^6.9.8",
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1",
+    "publint": "^0.3.25",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
