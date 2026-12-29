@@ -1,0 +1,105 @@
+import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { afterAll, expect, it } from 'vitest';
+import { redisBackend } from '../src/backends/redis/index.js';
+import { createKiq } from '../src/kiq.js';
+import { claimJobs, newJob, runConformance } from './conformance.js';
+import { redisUrl } from './env.js';
+
+const prefix = `test-${randomUUID()}`;
+const client = new Redis(redisUrl);
+const backend = redisBackend({ client, prefix });
+
+afterAll(async () => {
+  const keys = await client.keys(`${prefix}:*`);
+  if (keys.length > 0) await client.unlink(...keys);
+  await client.quit();
+});
+
+runConformance({
+  name: 'redis',
+  makeBackend: async () => ({
+    backend,
+    corrupt: async ({ queue, id }) => {
+      await client.hset(`${prefix}:{${queue}}:job:${id}`, 'job', JSON.stringify({ id, queue, opts: 'nope' }));
+    },
+  }),
+});
+
+it('completes 1,000 jobs exactly once with 5 workers', async () => {
+  const queue = 'workers';
+  const runs = new Map<number, number>();
+  const clients = Array.from({ length: 5 }, () => new Redis(redisUrl));
+  const kiqs = clients.map((own) =>
+    createKiq({
+      backend: redisBackend({ client: own, prefix }),
+      idleWait: { minMs: 10, maxMs: 50 },
+    }),
+  );
+  const tasks = kiqs.map((kiq) =>
+    kiq.task('count', { queue }, async (n: number) => void runs.set(n, (runs.get(n) ?? 0) + 1)),
+  );
+  const workers = kiqs.map((kiq) => kiq.worker({ concurrency: 10 }));
+  await Promise.all(workers.map((worker) => worker.start()));
+  await Promise.all(Array.from({ length: 1_000 }, (_, n) => tasks[n % 5]?.kiq(n)));
+
+  await expect
+    .poll(() => backend.counts({ queue }), { timeout: 30_000 })
+    .toEqual({ waiting: 0, delayed: 0, active: 0, completed: 1_000, failed: 0 });
+  await Promise.all(workers.map((worker) => worker.close()));
+  await Promise.all(clients.map((own) => own.quit()));
+  expect(runs.size).toBe(1_000);
+  expect([...runs.values()].every((count) => count === 1)).toBe(true);
+});
+
+it('claims every due job when more are due than one claim promotes', async () => {
+  const queue = 'backlog';
+  const runAt = Date.now() + 1_000;
+  const jobs = Array.from({ length: 1_200 }, () => ({ ...newJob({ queue }), runAt }));
+  await Promise.all(jobs.map((job) => backend.add(job)));
+  const leases = await claimJobs({ backend, queue, count: jobs.length });
+  expect(new Set(leases.map((lease) => lease.job.id)).size).toBe(jobs.length);
+});
+
+it('does not list a job that was added again under its earlier outcome', async () => {
+  const job = newJob({ queue: 'again', id: 'same', opts: { keepCompletedMs: 300 } });
+  await backend.add(job);
+  const [lease] = await claimJobs({ backend, queue: job.queue, count: 1 });
+  if (!lease) throw new Error('nothing was claimed');
+  await backend.complete({ lease, result: 1 });
+  await expect.poll(() => backend.add(job), { interval: 20 }).toMatchObject({ created: true });
+  expect(await backend.list({ queue: job.queue, state: 'completed', limit: 9 })).toEqual([]);
+  expect(await backend.list({ queue: job.queue, state: 'waiting', limit: 9 })).toMatchObject([
+    { id: 'same' },
+  ]);
+  expect(await backend.counts({ queue: job.queue })).toMatchObject({ waiting: 1, completed: 0 });
+});
+
+it('takes over a stalled job in claim order, before younger waiting jobs', async () => {
+  const queue = 'stalled';
+  await backend.add(newJob({ queue, id: 'old', opts: { priority: 1 } }));
+  await claimJobs({ backend, queue, count: 1, leaseMs: 1 });
+  await backend.add(newJob({ queue, id: 'young', opts: { priority: 1 } }));
+  await backend.add(newJob({ queue, id: 'urgent' }));
+  const leases = await claimJobs({ backend, queue, count: 3 });
+  expect(leases.map(({ job, stalled }) => [job.id, stalled])).toEqual([
+    ['urgent', false],
+    ['old', true],
+    ['young', false],
+  ]);
+});
+
+it('skips a job whose hash is gone', async () => {
+  const queue = 'evicted';
+  const jobs = [newJob({ queue, id: 'gone' }), newJob({ queue, id: 'here' })];
+  for (const job of jobs) await backend.add(job);
+  await client.del(`${prefix}:{${queue}}:job:gone`);
+  const leases = await claimJobs({ backend, queue, count: 1 });
+  expect(leases[0]?.job.id).toBe('here');
+  expect(await backend.counts({ queue })).toMatchObject({ waiting: 0, active: 1 });
+});
+
+it('works after the server forgot the scripts', async () => {
+  await client.script('FLUSH');
+  expect(await backend.add(newJob({ queue: 'flushed' }))).toMatchObject({ created: true });
+});

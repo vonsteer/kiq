@@ -1,0 +1,66 @@
+import { createHash } from 'node:crypto';
+import type { Cluster, Redis } from 'ioredis';
+import add from './add.lua';
+import claim from './claim.lua';
+import counts from './counts.lua';
+import extend from './extend.lua';
+import finish from './finish.lua';
+import get from './get.lua';
+import list from './list.lua';
+import rateLimit from './rate-limit.lua';
+import release from './release.lua';
+import remove from './remove.lua';
+import retry from './retry.lua';
+import shared from './shared.lua';
+
+export type RedisClient = Redis | Cluster;
+
+export type QueueScript =
+  'add' | 'claim' | 'counts' | 'extend' | 'finish' | 'get' | 'list' | 'release' | 'remove' | 'retry';
+
+export interface Script {
+  text: string;
+  sha: string;
+}
+
+function script(text: string): Script {
+  return { text, sha: createHash('sha1').update(text).digest('hex') };
+}
+
+function queueScript(text: string): Script {
+  return script(`${shared}\n${text}`);
+}
+
+export const rateLimitScript: Script = script(rateLimit);
+
+export const queueScripts: Record<QueueScript, Script> = {
+  add: queueScript(add),
+  claim: queueScript(claim),
+  counts: queueScript(counts),
+  extend: queueScript(extend),
+  finish: queueScript(finish),
+  get: queueScript(get),
+  list: queueScript(list),
+  release: queueScript(release),
+  remove: queueScript(remove),
+  retry: queueScript(retry),
+};
+
+export async function runScript(args: {
+  client: RedisClient;
+  script: Script;
+  key: string;
+  values: (string | number)[];
+}): Promise<unknown> {
+  const { client, script, key, values } = args;
+  try {
+    return await client.evalsha(script.sha, 1, key, ...values);
+  } catch (error) {
+    if (!isScriptMissing(error)) throw error;
+    return client.eval(script.text, 1, key, ...values);
+  }
+}
+
+function isScriptMissing(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('NOSCRIPT');
+}

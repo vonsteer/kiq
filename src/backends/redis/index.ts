@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { skipCorrupt } from '../../codec.js';
+import { expiryOf } from '../../retention.js';
+import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
+import { decodeHash, readList } from './decode.js';
+import { type QueueScript, queueScripts, type RedisClient, rateLimitScript, runScript } from './scripts.js';
+
+export interface RedisBackendOptions {
+  client: RedisClient;
+  /** Starts every key. `kiq` if left out. */
+  prefix?: string;
+}
+
+type Ending = { state: 'completed'; result: unknown } | { state: 'failed'; error: string };
+
+/** Keeps jobs in Redis or Valkey, on one server or a cluster. */
+export function redisBackend({ client, prefix = 'kiq' }: RedisBackendOptions): Backend {
+  function run(name: QueueScript, queue: string, values: (string | number)[]): Promise<unknown> {
+    return runScript({ client, script: queueScripts[name], key: `${prefix}:${hashTag(queue)}:`, values });
+  }
+
+  async function succeeds(name: QueueScript, queue: string, values: (string | number)[]): Promise<boolean> {
+    return Number(await run(name, queue, values)) === 1;
+  }
+
+  function finish(args: { ref: JobRef; token: string; opts: JobOptions; ending: Ending }): Promise<boolean> {
+    const { ref, token, opts, ending } = args;
+    const { state } = ending;
+    const finishedAt = Date.now();
+    const expiresAt = Math.min(expiryOf({ opts, state, finishedAt }), Number.MAX_SAFE_INTEGER);
+    const outcome =
+      ending.state === 'completed'
+        ? ['result', JSON.stringify(ending.result ?? null)]
+        : ['error', ending.error];
+    return succeeds('finish', ref.queue, [ref.id, token, state, finishedAt, expiresAt, ...outcome]);
+  }
+
+  async function claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]> {
+    const { queue, max, leaseMs } = args;
+    const token = randomUUID();
+    const now = Date.now();
+    const leases: Lease[] = [];
+    const corrupt: Promise<boolean>[] = [];
+    for (const claimed of readList(await run('claim', queue, [now, now + leaseMs, max, token]))) {
+      const [id, stalled, hash] = readList(claimed);
+      try {
+        leases.push({ job: decodeHash(hash), token, stalled: Number(stalled) === 1 });
+      } catch (error) {
+        const ref = { queue, id: String(id) };
+        corrupt.push(finish({ ref, token, opts: {}, ending: { state: 'failed', error: String(error) } }));
+      }
+    }
+    await Promise.allSettled(corrupt);
+    return leases;
+  }
+
+  return {
+    name: 'redis',
+    capabilities: {
+      priority: true,
+      maxDelayMs: Number.POSITIVE_INFINITY,
+      maxPayloadBytes: 64 * 1024 * 1024,
+    },
+
+    async add(job) {
+      const { id, queue, runAt, createdAt, opts } = job;
+      const values = [id, JSON.stringify(job), runAt, createdAt, opts.priority ?? 0, Date.now()];
+      return { id, created: await succeeds('add', queue, values) };
+    },
+
+    claim,
+
+    extend: ({ lease: { job, token }, leaseMs }) =>
+      succeeds('extend', job.queue, [job.id, token, Date.now() + leaseMs]),
+
+    complete: ({ lease: { job, token }, result }) =>
+      finish({ ref: job, token, opts: job.opts, ending: { state: 'completed', result } }),
+
+    retry: ({ lease: { job, token }, error, runAt }) =>
+      succeeds('retry', job.queue, [job.id, token, runAt, error]),
+
+    fail: ({ lease: { job, token }, error }) =>
+      finish({ ref: job, token, opts: job.opts, ending: { state: 'failed', error } }),
+
+    release: ({ lease: { job, token } }) => succeeds('release', job.queue, [job.id, token]),
+
+    remove: ({ queue, id }) => succeeds('remove', queue, [id]),
+
+    async get({ queue, id }) {
+      const hash = readList(await run('get', queue, [id, Date.now()]));
+      return hash.length > 0 ? decodeHash(hash) : null;
+    },
+
+    async list({ queue, state, limit }) {
+      const jobs = readList(await run('list', queue, [state, limit, Date.now()]));
+      return jobs.flatMap((hash) => skipCorrupt(() => decodeHash(hash)));
+    },
+
+    async counts({ queue }) {
+      const reply = readList(await run('counts', queue, [Date.now()])).map(Number);
+      const [waiting = 0, delayed = 0, active = 0, completed = 0, failed = 0] = reply;
+      return { waiting, delayed, active, completed, failed };
+    },
+
+    async rateLimit({ key, max, windowMs }) {
+      const values = [max, Math.ceil(windowMs)];
+      const limitKey = `${prefix}:limit:${hashTag(key)}`;
+      return Number(await runScript({ client, script: rateLimitScript, key: limitKey, values }));
+    },
+
+    async close() {},
+  };
+}
+
+function hashTag(name: string): string {
+  return `{${name.replace(/[%{}]/g, encodeURIComponent)}}`;
+}

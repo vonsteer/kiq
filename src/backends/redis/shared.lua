@@ -1,0 +1,70 @@
+local BATCH = 1000
+local CLOCK_SKEW_MS = 60000
+local base = KEYS[1]
+
+local function jobKey(id)
+  return base .. 'job:' .. id
+end
+
+local function pad(number)
+  return string.format('%016.0f', number)
+end
+
+local function memberOf(job)
+  return table.concat({ pad(job.runAt), pad(job.createdAt), pad(job.sequence), job.id }, ':')
+end
+
+local function withoutRunAt(member)
+  return string.match(member, '^[^:]*:(.*)$')
+end
+
+local function idOf(member)
+  return string.match(member, '^[^:]*:[^:]*:[^:]*:(.*)$')
+end
+
+local function enter(state, member, score)
+  redis.call('ZADD', base .. state, score, member)
+  redis.call('ZADD', base .. 'age:' .. state, 0, withoutRunAt(member))
+end
+
+local function leave(state, member)
+  redis.call('ZREM', base .. state, member)
+  redis.call('ZREM', base .. 'age:' .. state, withoutRunAt(member))
+end
+
+local function move(member, from, to, score)
+  local key = jobKey(idOf(member))
+  leave(from, member)
+  if redis.call('EXISTS', key) == 0 then
+    return false
+  end
+  redis.call('HSET', key, 'state', to)
+  enter(to, member, score)
+  return true
+end
+
+local function priorityOf(member)
+  return tonumber(redis.call('HGET', jobKey(idOf(member)), 'priority')) or 0
+end
+
+local function dueMembers(state, now)
+  return redis.call('ZRANGEBYSCORE', base .. state, '-inf', now, 'LIMIT', 0, BATCH)
+end
+
+local function pruneExpired(state, now)
+  local expired = dueMembers(state, now)
+  for _, member in ipairs(expired) do
+    leave(state, member)
+  end
+  return #expired
+end
+
+local function isExpired(key, now)
+  local expiresAt = redis.call('HGET', key, 'expiresAt')
+  return expiresAt and tonumber(expiresAt) <= tonumber(now)
+end
+
+local function heldMember(id, token)
+  local held = redis.call('HMGET', jobKey(id), 'token', 'member')
+  return held[1] == token and held[2]
+end
