@@ -1,0 +1,356 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Backend, JobOptions, JobRef, Lease, NewJob } from '../src/types.js';
+
+export interface ConformanceSetup {
+  backend: Backend;
+  /** Overwrites the stored `opts` of a job with something the decoder must reject. */
+  corrupt(ref: JobRef): Promise<void>;
+  /** For backends where a queue has to exist before the first `add`. */
+  createQueue?(queue: string): Promise<void>;
+}
+
+const LONG_LEASE = 30_000;
+const SHORT_LEASE = 1_000;
+const DEADLINE = 8_000;
+
+export function newJob(args: { queue: string; id?: string; data?: unknown; opts?: JobOptions }): NewJob {
+  const createdAt = Date.now();
+  const opts = args.opts ?? {};
+  return {
+    id: args.id ?? randomUUID(),
+    queue: args.queue,
+    name: 'test',
+    data: args.data ?? { hello: 'world' },
+    meta: { trace: 'abc' },
+    opts,
+    runAt: createdAt + (opts.delay ?? 0),
+    createdAt,
+  };
+}
+
+/** Claims until it has `count` jobs, because a backend may return fewer than it holds. */
+export async function claimJobs(args: {
+  backend: Backend;
+  queue: string;
+  count: number;
+  leaseMs?: number;
+}): Promise<Lease[]> {
+  const { backend, queue, count, leaseMs = LONG_LEASE } = args;
+  const leases: Lease[] = [];
+  const deadline = Date.now() + DEADLINE;
+  while (leases.length < count && Date.now() < deadline) {
+    const claimed = await backend.claim({ queue, max: count - leases.length, leaseMs });
+    leases.push(...claimed);
+    if (claimed.length === 0) await sleep(20);
+  }
+  expect(leases).toHaveLength(count);
+  return leases;
+}
+
+async function claimOne(args: { backend: Backend; queue: string; leaseMs?: number }): Promise<Lease> {
+  const [lease] = await claimJobs({ ...args, count: 1 });
+  if (!lease) throw new Error('nothing was claimed');
+  return lease;
+}
+
+async function waitUntilMissing(backend: Backend, ref: JobRef): Promise<void> {
+  await expect.poll(() => backend.get(ref), { timeout: DEADLINE, interval: 50 }).toBeNull();
+}
+
+export function runConformance(args: { name: string; makeBackend: () => Promise<ConformanceSetup> }): void {
+  describe(`${args.name} conformance`, () => {
+    let setup: ConformanceSetup;
+    let backend: Backend;
+
+    beforeAll(async () => {
+      setup = await args.makeBackend();
+      backend = setup.backend;
+    });
+    afterAll(() => backend?.close());
+
+    async function makeQueue(): Promise<string> {
+      const queue = `q-${randomUUID()}`;
+      await setup.createQueue?.(queue);
+      return queue;
+    }
+
+    it('1. returns an added job with its state', async () => {
+      const queue = await makeQueue();
+      const waiting = newJob({ queue, opts: { attempts: 3, backoff: { type: 'fixed', delay: 5 } } });
+      const delayed = newJob({ queue, opts: { delay: 60_000 } });
+      expect(await backend.add(waiting)).toEqual({ id: waiting.id, created: true });
+      await backend.add(delayed);
+      const fresh = { attemptsMade: 0, stalledCount: 0 };
+      expect(await backend.get(waiting)).toEqual({ ...waiting, ...fresh, state: 'waiting' });
+      expect(await backend.get(delayed)).toEqual({ ...delayed, ...fresh, state: 'delayed' });
+      expect(await backend.get({ queue, id: 'missing' })).toBeNull();
+    });
+
+    it('2. ignores a second add with the same id', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, id: 'same', data: 'first' });
+      await backend.add(job);
+      expect(await backend.add({ ...job, data: 'second' })).toEqual({ id: 'same', created: false });
+      expect(await backend.get(job)).toMatchObject({ data: 'first' });
+      expect((await backend.counts({ queue })).waiting).toBe(1);
+      const other = await makeQueue();
+      expect(await backend.add({ ...job, queue: other })).toEqual({ id: 'same', created: true });
+    });
+
+    it('3. claims a delayed job only once it is due', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, opts: { delay: 1_500 } });
+      await backend.add(job);
+      expect(await backend.claim({ queue, max: 1, leaseMs: LONG_LEASE })).toEqual([]);
+      const lease = await claimOne({ backend, queue });
+      expect(lease.job.id).toBe(job.id);
+      expect(Date.now()).toBeGreaterThanOrEqual(job.runAt);
+    });
+
+    it('4. claims by priority, then due time, then age, or rejects priority', async () => {
+      const queue = await makeQueue();
+      if (!backend.capabilities.priority) {
+        const job = newJob({ queue, opts: { priority: 1 } });
+        await expect(backend.add(job)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+        return;
+      }
+      const at = Date.now() - 1_000;
+      const add = (id: string, priority: number, runAt: number, createdAt: number) =>
+        backend.add({ ...newJob({ queue, id, opts: { priority } }), runAt, createdAt });
+      await add('low', 2_000_000, at - 500, at);
+      await add('later', 1, at + 10, at);
+      await add('younger', 1, at, at + 1);
+      await add('z-first', 1, at, at);
+      await add('a-second', 1, at, at);
+      await add('urgent', 0, at + 20, at);
+      const leases = await claimJobs({ backend, queue, count: 6 });
+      expect(leases.map((lease) => lease.job.id)).toEqual([
+        'urgent',
+        'z-first',
+        'a-second',
+        'younger',
+        'later',
+        'low',
+      ]);
+    });
+
+    it('5. never claims more than max', async () => {
+      const queue = await makeQueue();
+      for (let i = 0; i < 5; i++) await backend.add(newJob({ queue }));
+      const claimed = await backend.claim({ queue, max: 2, leaseMs: LONG_LEASE });
+      expect(claimed.length).toBeGreaterThan(0);
+      expect(claimed.length).toBeLessThanOrEqual(2);
+    });
+
+    it('6. does not claim a job again while its lease is valid', async () => {
+      const queue = await makeQueue();
+      await backend.add(newJob({ queue }));
+      const lease = await claimOne({ backend, queue });
+      expect(lease).toMatchObject({ stalled: false, job: { state: 'active', attemptsMade: 1 } });
+      expect(lease.job.startedAt).toBeGreaterThan(0);
+      expect(await backend.claim({ queue, max: 1, leaseMs: LONG_LEASE })).toEqual([]);
+    });
+
+    it('7. claims a job again after its lease ran out', async () => {
+      const queue = await makeQueue();
+      await backend.add(newJob({ queue }));
+      const first = await claimOne({ backend, queue, leaseMs: SHORT_LEASE });
+      const second = await claimOne({ backend, queue });
+      expect(second.token).not.toBe(first.token);
+      expect(second).toMatchObject({ stalled: true, job: { attemptsMade: 2, stalledCount: 1 } });
+    });
+
+    it('8. changes nothing for an old token', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue });
+      await backend.add(job);
+      const lease = await claimOne({ backend, queue, leaseMs: SHORT_LEASE });
+      await claimOne({ backend, queue });
+      const before = await backend.get(job);
+      expect(await backend.extend({ lease, leaseMs: LONG_LEASE })).toBe(false);
+      expect(await backend.complete({ lease, result: 1 })).toBe(false);
+      expect(await backend.retry({ lease, error: 'x', runAt: 0 })).toBe(false);
+      expect(await backend.fail({ lease, error: 'x' })).toBe(false);
+      expect(await backend.release({ lease })).toBe(false);
+      expect(await backend.get(job)).toEqual(before);
+    });
+
+    it('8b. keeps a job past its first lease when it is extended', async () => {
+      const queue = await makeQueue();
+      await backend.add(newJob({ queue }));
+      const lease = await claimOne({ backend, queue, leaseMs: SHORT_LEASE });
+      expect(await backend.extend({ lease, leaseMs: LONG_LEASE })).toBe(true);
+      await sleep(SHORT_LEASE + 200);
+      expect(await backend.claim({ queue, max: 1, leaseMs: LONG_LEASE })).toEqual([]);
+      expect(await backend.complete({ lease, result: null })).toBe(true);
+      expect(await backend.complete({ lease, result: null })).toBe(false);
+    });
+
+    it('9. retries at runAt and releases without using an attempt', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue });
+      await backend.add(job);
+      const first = await claimOne({ backend, queue });
+      expect(await backend.release({ lease: first })).toBe(true);
+      expect(await backend.get(job)).toMatchObject({ state: 'waiting', attemptsMade: 0 });
+
+      const second = await claimOne({ backend, queue });
+      expect(second).toMatchObject({ stalled: false, job: { attemptsMade: 1 } });
+      const runAt = Date.now() + 1_500;
+      expect(await backend.retry({ lease: second, error: 'boom', runAt })).toBe(true);
+      expect(await backend.get(job)).toMatchObject({ state: 'delayed', runAt, lastError: 'boom' });
+      expect(await backend.claim({ queue, max: 1, leaseMs: LONG_LEASE })).toEqual([]);
+
+      const third = await claimOne({ backend, queue });
+      expect(Date.now()).toBeGreaterThanOrEqual(runAt);
+      expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, stalledCount: 0 } });
+      await backend.complete({ lease: third, result: 'ok' });
+      expect(await backend.get(job)).toMatchObject({ state: 'completed', result: 'ok', lastError: 'boom' });
+    });
+
+    it('10. keeps a finished job for as long as asked, then frees its id', async () => {
+      const queue = await makeQueue();
+      const kept = newJob({ queue, id: 'kept', opts: { keepCompletedMs: 1_000 } });
+      await backend.add(kept);
+      await backend.complete({ lease: await claimOne({ backend, queue }), result: { sum: 3 } });
+      expect(await backend.get(kept)).toMatchObject({ state: 'completed', result: { sum: 3 } });
+      expect(await backend.add(kept)).toMatchObject({ created: false });
+
+      const failed = newJob({ queue, id: 'failed', opts: { keepFailedMs: 60_000 } });
+      await backend.add(failed);
+      await backend.fail({ lease: await claimOne({ backend, queue }), error: 'boom' });
+      const record = await backend.get(failed);
+      expect(record).toMatchObject({ state: 'failed', error: 'boom' });
+      expect(record && 'finishedAt' in record && record.finishedAt).toBeGreaterThanOrEqual(failed.createdAt);
+
+      await waitUntilMissing(backend, kept);
+      expect((await backend.counts({ queue })).completed).toBe(0);
+      expect(await backend.list({ queue, state: 'completed', limit: 10 })).toEqual([]);
+      expect(await backend.add(kept)).toMatchObject({ created: true });
+    });
+
+    it('10b. forgets a finished job at once when it is kept for 0 ms', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, id: 'again', opts: { keepCompletedMs: 0 } });
+      await backend.add(job);
+      await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 });
+      expect(await backend.get(job)).toBeNull();
+      expect(await backend.add(job)).toMatchObject({ created: true });
+      expect((await claimOne({ backend, queue })).job).toMatchObject({ id: 'again', attemptsMade: 1 });
+    });
+
+    it('11. removes waiting and delayed jobs only', async () => {
+      const queue = await makeQueue();
+      const active = newJob({ queue });
+      await backend.add(active);
+      const lease = await claimOne({ backend, queue });
+      expect(await backend.remove(active)).toBe(false);
+      await backend.complete({ lease, result: null });
+      expect(await backend.remove(active)).toBe(false);
+
+      const waiting = newJob({ queue });
+      const delayed = newJob({ queue, opts: { delay: 60_000 } });
+      await backend.add(waiting);
+      await backend.add(delayed);
+      expect(await backend.remove(waiting)).toBe(true);
+      expect(await backend.remove(delayed)).toBe(true);
+      expect(await backend.remove(waiting)).toBe(false);
+      expect(await backend.get(waiting)).toBeNull();
+      expect(await backend.claim({ queue, max: 5, leaseMs: LONG_LEASE })).toEqual([]);
+    });
+
+    it('12. lists jobs of one state, oldest first', async () => {
+      const queue = await makeQueue();
+      const at = Date.now();
+      for (const [id, age] of [
+        ['b', 2],
+        ['a', 3],
+        ['c', 1],
+      ] as const) {
+        await backend.add({ ...newJob({ queue, id }), createdAt: at - age });
+      }
+      await backend.add(newJob({ queue, id: 'later', opts: { delay: 60_000 } }));
+      const list = await backend.list({ queue, state: 'waiting', limit: 2 });
+      expect(list.map((job) => job.id)).toEqual(['a', 'b']);
+      expect(await backend.list({ queue, state: 'delayed', limit: 9 })).toMatchObject([{ id: 'later' }]);
+    });
+
+    it('13. counts jobs by state', async () => {
+      const queue = await makeQueue();
+      for (let i = 0; i < 6; i++) await backend.add(newJob({ queue }));
+      for (let i = 0; i < 2; i++) await backend.add(newJob({ queue, opts: { delay: 60_000 } }));
+      const [done, failed] = await claimJobs({ backend, queue, count: 3 });
+      if (!done || !failed) throw new Error('missing leases');
+      await backend.complete({ lease: done, result: null });
+      await backend.fail({ lease: failed, error: 'x' });
+      expect(await backend.counts({ queue })).toEqual({
+        waiting: 3,
+        delayed: 2,
+        active: 1,
+        completed: 1,
+        failed: 1,
+      });
+    });
+
+    it('14. limits calls per window', async () => {
+      const limit = { key: randomUUID(), max: 2, windowMs: 1_500 };
+      const untilNextWindow = limit.windowMs - (Date.now() % limit.windowMs);
+      if (untilNextWindow < 750) await sleep(untilNextWindow + 5);
+      expect(await backend.rateLimit(limit)).toBe(0);
+      expect(await backend.rateLimit(limit)).toBe(0);
+      const wait = await backend.rateLimit(limit);
+      expect(wait).toBeGreaterThan(0);
+      expect(wait).toBeLessThanOrEqual(limit.windowMs);
+      await sleep(wait + 20);
+      expect(await backend.rateLimit(limit)).toBe(0);
+    });
+
+    it('15. gives every job to exactly one of 5 claimers', async () => {
+      const queue = await makeQueue();
+      const jobs = Array.from({ length: 200 }, () => newJob({ queue }));
+      await Promise.all(jobs.map((job) => backend.add(job)));
+      const claimed: string[] = [];
+      const deadline = Date.now() + 20_000;
+      const claimer = async () => {
+        while (claimed.length < jobs.length && Date.now() < deadline) {
+          const leases = await backend.claim({ queue, max: 7, leaseMs: LONG_LEASE });
+          claimed.push(...leases.map((lease) => lease.job.id));
+        }
+      };
+      await Promise.all(Array.from({ length: 5 }, claimer));
+      expect(claimed.toSorted()).toEqual(jobs.map((job) => job.id).toSorted());
+    }, 30_000);
+
+    it('16. round-trips a payload just under the limit', async () => {
+      const queue = await makeQueue();
+      const data = 'é'.repeat((backend.capabilities.maxPayloadBytes - 1_024) / 2);
+      const job = newJob({ queue, data });
+      await backend.add(job);
+      const lease = await claimOne({ backend, queue });
+      expect(lease.job.data === data).toBe(true);
+    }, 60_000);
+
+    it('17. rejects a corrupted record', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue });
+      await backend.add(job);
+      await setup.corrupt(job);
+      await expect(backend.get(job)).rejects.toMatchObject({ code: 'KIQ_CORRUPT_JOB' });
+    });
+
+    it('17b. fails a corrupted job on claim, without losing the jobs around it', async () => {
+      const queue = await makeQueue();
+      const [bad, good] = [newJob({ queue, id: 'bad' }), newJob({ queue, id: 'good' })];
+      await backend.add(bad);
+      await backend.add(good);
+      await setup.corrupt(bad);
+      expect((await claimOne({ backend, queue })).job.id).toBe('good');
+      await expect
+        .poll(() => backend.counts({ queue }), { timeout: DEADLINE })
+        .toMatchObject({ waiting: 0, active: 1, failed: 1 });
+      expect(await backend.list({ queue, state: 'failed', limit: 10 })).toEqual([]);
+    });
+  });
+}
