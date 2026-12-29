@@ -1,0 +1,52 @@
+import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { CreateQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
+import type { Backend } from 'kiq';
+import { tableDefinition } from 'kiq/dynamodb';
+import { migrations, postgresBackend } from 'kiq/postgres';
+import { sqsBackend } from 'kiq/sqs';
+import pg from 'pg';
+import { aws, postgresUrl } from '../env.ts';
+
+export type Kind = 'postgres' | 'sqs';
+
+interface SoakBackend {
+  backend: Backend;
+  setUp(): Promise<void>;
+  tearDown(): Promise<void>;
+}
+
+/** `name` is the Postgres schema, or the DynamoDB table and the SQS queue. */
+export function soakBackend({ kind, name }: { kind: Kind; name: string }): SoakBackend {
+  return kind === 'postgres' ? onPostgres(name) : onSqs(name);
+}
+
+function onPostgres(schema: string): SoakBackend {
+  const pool = new pg.Pool({ connectionString: postgresUrl });
+  return {
+    backend: postgresBackend({ pool, schema }),
+    async setUp() {
+      for (const sql of migrations(schema)) await pool.query(sql);
+    },
+    async tearDown() {
+      await pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await pool.end();
+    },
+  };
+}
+
+function onSqs(name: string): SoakBackend {
+  const sqs = new SQSClient(aws);
+  const dynamo = new DynamoDBClient(aws);
+  const queueUrl = (queue: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${queue}`;
+  return {
+    backend: sqsBackend({ sqs, dynamo, table: name, queueUrl, waitTimeSeconds: 1 }),
+    async setUp() {
+      await dynamo.send(new CreateTableCommand(tableDefinition(name)));
+      await sqs.send(new CreateQueueCommand({ QueueName: name }));
+    },
+    async tearDown() {
+      sqs.destroy();
+      dynamo.destroy();
+    },
+  };
+}
