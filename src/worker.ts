@@ -1,0 +1,253 @@
+import { EventEmitter } from 'node:events';
+import { assertNever } from './assert-never.js';
+import { type BackoffDelay, backoffDelay } from './backoff.js';
+import type { KiqRuntime } from './kiq.js';
+import { type Outcome, runJob, toError } from './run-job.js';
+import type { Handler, RegisteredTask } from './task.js';
+import { sleep } from './timers.js';
+import type { JobRecord, Lease } from './types.js';
+
+export interface WorkerOptions {
+  /** Every queue that has a task when the worker starts, if left out. */
+  queues?: string[];
+  /** Jobs that run at once, per queue. */
+  concurrency: number;
+  /** How long a job stays ours if this process dies. */
+  leaseMs?: number;
+  /** When set, a stall doesn't use an attempt, and a job that stalls more often than this fails. */
+  maxStalledCount?: number;
+  /** Runs every job on these queues, in place of the registered tasks. */
+  handler?: Handler<unknown, unknown>;
+  /** Replaces the way kiq turns `backoff` into a wait. */
+  backoffDelay?: BackoffDelay;
+}
+
+export interface WorkerEvents {
+  active: [job: JobRecord];
+  completed: [job: JobRecord, result: unknown];
+  /** An attempt failed and another one will follow. */
+  retrying: [job: JobRecord, error: Error];
+  failed: [job: JobRecord, error: Error];
+  stalled: [job: JobRecord];
+  error: [error: Error];
+}
+
+const DEFAULT_LEASE_MS = 30_000;
+
+/** Claims jobs and runs them. Create one with `kiq.worker()`. */
+export class Worker extends EventEmitter<WorkerEvents> {
+  readonly #runtime: KiqRuntime;
+  readonly #options: WorkerOptions;
+  readonly #leaseMs: number;
+  readonly #closing: AbortController = new AbortController();
+  readonly #shutdown: AbortController = new AbortController();
+  readonly #running: Set<Promise<void>> = new Set();
+  #loops: Promise<void>[] = [];
+  #started = false;
+  #closed: Promise<void> | undefined;
+
+  constructor(runtime: KiqRuntime, options: WorkerOptions) {
+    super();
+    if (!(options.concurrency >= 1)) throw new RangeError('concurrency must be at least 1');
+    this.#runtime = runtime;
+    this.#options = options;
+    this.#leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+  }
+
+  async start(): Promise<void> {
+    if (this.#started) return;
+    this.#started = true;
+    this.#runtime.scheduler.start();
+    const queues = this.#options.queues ?? this.#runtime.tasks.queues();
+    this.#loops = [...new Set(queues)].map((queue) => this.#consume(queue));
+  }
+
+  /** Stops claiming, waits for running jobs, then gives back the ones still running after `timeoutMs`. */
+  close(timeoutMs = 30_000): Promise<void> {
+    this.#closed ??= this.#close(timeoutMs);
+    return this.#closed;
+  }
+
+  async #close(timeoutMs: number): Promise<void> {
+    this.#closing.abort();
+    const finished = new AbortController();
+    const drained = this.#drain().finally(() => finished.abort());
+    await Promise.race([drained, sleep(timeoutMs, finished.signal)]);
+    this.#shutdown.abort();
+    await drained;
+    if (this.#started) await this.#runtime.scheduler.stop();
+  }
+
+  async #drain(): Promise<void> {
+    await Promise.all(this.#loops);
+    await Promise.all(this.#running);
+  }
+
+  async #consume(queue: string): Promise<void> {
+    const { minMs, maxMs } = this.#runtime.idleWait;
+    const { signal } = this.#closing;
+    const stopped = new Promise<void>((resolve) => {
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    const running = new Set<Promise<void>>();
+    let idleMs = minMs;
+    while (!signal.aborted) {
+      const free = this.#options.concurrency - running.size;
+      if (free <= 0) {
+        await Promise.race([...running, stopped]);
+        continue;
+      }
+      const leases = await this.#claim(queue, free);
+      for (const lease of leases) this.#track(running, lease);
+      if (leases.length > 0) {
+        idleMs = minMs;
+        continue;
+      }
+      await sleep(idleMs, signal);
+      idleMs = Math.min(idleMs * 2, maxMs);
+    }
+  }
+
+  #track(running: Set<Promise<void>>, lease: Lease): void {
+    const run = this.#process(lease)
+      .catch((error) => this.#report(error))
+      .finally(() => {
+        running.delete(run);
+        this.#running.delete(run);
+      });
+    running.add(run);
+    this.#running.add(run);
+  }
+
+  async #claim(queue: string, max: number): Promise<Lease[]> {
+    try {
+      if (this.#runtime.rateLimits.has(queue)) return await this.#claimWithinRateLimit(queue);
+      const { signal } = this.#closing;
+      return await this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs, signal });
+    } catch (error) {
+      this.#report(error);
+      return [];
+    }
+  }
+
+  async #claimWithinRateLimit(queue: string): Promise<Lease[]> {
+    const { backend } = this.#runtime;
+    const { signal } = this.#closing;
+    while (!signal.aborted) {
+      const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs, signal });
+      if (!lease) return [];
+      const waitMs = await this.#takeRateLimit(lease);
+      if (waitMs === 0) return [lease];
+      await sleep(waitMs, signal);
+    }
+    return [];
+  }
+
+  async #takeRateLimit(lease: Lease): Promise<number> {
+    const { backend, rateLimits } = this.#runtime;
+    const { queue } = lease.job;
+    const limit = rateLimits.get(queue);
+    let waitMs = -1;
+    try {
+      waitMs = limit
+        ? await backend.rateLimit({ key: queue, max: limit.max, windowMs: limit.durationMs })
+        : 0;
+    } finally {
+      if (waitMs !== 0) await backend.release({ lease });
+    }
+    return waitMs;
+  }
+
+  async #process(lease: Lease): Promise<void> {
+    const { backend } = this.#runtime;
+    if (this.#closing.signal.aborted) return void (await backend.release({ lease }));
+    if (lease.stalled) this.emit('stalled', await this.#withPayload(lease.job));
+    const task = this.#findTask(lease.job);
+    if (!task) return this.#fail(lease, new Error(`no task named ${lease.job.name}`));
+    if (this.#hasStalledOut(lease.job)) return this.#fail(lease, new Error(this.#stalledMessage()));
+    await this.#run(lease, task);
+  }
+
+  async #run(lease: Lease, task: RegisteredTask): Promise<void> {
+    const { backend, payloads, middleware, log } = this.#runtime;
+    let { job } = lease;
+    const outcome = await runJob({
+      lease,
+      task,
+      backend,
+      payloads,
+      middleware,
+      log,
+      attempt: this.#attemptOf(lease.job),
+      leaseMs: this.#leaseMs,
+      backoffDelay: this.#options.backoffDelay ?? backoffDelay,
+      shutdown: this.#shutdown.signal,
+      onActive: (loaded) => {
+        job = loaded;
+        this.emit('active', job);
+      },
+      onError: (error) => this.#report(error),
+    });
+    await this.#settle({ lease, job, outcome });
+  }
+
+  async #settle(args: { lease: Lease; job: JobRecord; outcome: Outcome }): Promise<void> {
+    const { backend } = this.#runtime;
+    const { lease, job, outcome } = args;
+    switch (outcome.kind) {
+      case 'completed':
+        if (await backend.complete({ lease, result: outcome.stored })) {
+          this.emit('completed', job, outcome.result);
+        }
+        return;
+      case 'retry': {
+        const { error, runAt } = outcome;
+        if (await backend.retry({ lease, error: error.message, runAt })) this.emit('retrying', job, error);
+        return;
+      }
+      case 'failed':
+        return this.#fail(lease, outcome.error, job);
+      case 'released':
+        await backend.release({ lease });
+        return;
+      case 'lost':
+        return;
+      default:
+        return assertNever(outcome);
+    }
+  }
+
+  async #fail(lease: Lease, error: Error, job?: JobRecord): Promise<void> {
+    if (!(await this.#runtime.backend.fail({ lease, error: error.message }))) return;
+    this.emit('failed', job ?? (await this.#withPayload(lease.job)), error);
+  }
+
+  #withPayload(job: JobRecord): Promise<JobRecord> {
+    return this.#runtime.payloads.loadRecord(job).catch(() => job);
+  }
+
+  #findTask(job: JobRecord): RegisteredTask | undefined {
+    const { handler } = this.#options;
+    return handler ? { handler } : this.#runtime.tasks.find(job);
+  }
+
+  #attemptOf(job: JobRecord): number {
+    const stallsAreFree = this.#options.maxStalledCount !== undefined;
+    return stallsAreFree ? job.attemptsMade - job.stalledCount : job.attemptsMade;
+  }
+
+  #stalledMessage(): string {
+    return this.#options.maxStalledCount === undefined ? 'stalled' : 'job stalled more than allowable limit';
+  }
+
+  #hasStalledOut(job: JobRecord): boolean {
+    const { maxStalledCount } = this.#options;
+    if (maxStalledCount !== undefined) return job.stalledCount > maxStalledCount;
+    return job.attemptsMade > Math.max(job.opts.attempts ?? 1, 1);
+  }
+
+  #report(error: unknown): void {
+    if (this.listenerCount('error') === 0) this.#runtime.log.error('kiq worker error', error);
+    else this.emit('error', toError(error));
+  }
+}
