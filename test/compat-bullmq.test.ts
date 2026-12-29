@@ -1,0 +1,740 @@
+import { Job as BullJob, Queue as BullQueue, Worker as BullWorker } from 'bullmq';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { memoryBackend } from '../src/backends/memory.js';
+import {
+  FlowProducer,
+  Job,
+  Queue,
+  QueueEvents,
+  type QueueOptions,
+  UnrecoverableError,
+  Worker,
+  type WorkerOptions,
+} from '../src/compat/bullmq/index.js';
+import * as errors from '../src/errors.js';
+import type { Kiq } from '../src/kiq.js';
+import { advance, testKiq } from './helpers.js';
+
+const NOW = 1_700_000_000_000;
+const MISSING_KIQ = 'pass { kiq: createKiq({ backend }) }';
+const unsupported = (option: string) =>
+  expect.objectContaining({
+    code: 'KIQ_UNSUPPORTED',
+    message: `${option} is not supported by kiq/bullmq`,
+  });
+
+let kiq: Kiq;
+let queue: Queue;
+const workers: { close(force?: boolean): Promise<void> }[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+  kiq = testKiq();
+  queue = new Queue('q', { kiq });
+});
+afterEach(async () => {
+  const closed = Promise.all(workers.splice(0).map((worker) => worker.close(true)));
+  await advance(0);
+  await closed;
+  await queue.close();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function startWorker<D, R, N extends string>(
+  processor: (job: Job<D, R, N>, token?: string, signal?: AbortSignal) => Promise<R>,
+  opts: Partial<WorkerOptions> = {},
+): Worker<D, R, N> {
+  const worker = new Worker<D, R, N>('q', processor, { kiq, ...opts });
+  workers.push(worker);
+  return worker;
+}
+
+const numbersOf = (job: Job): number[] => [job.attemptsMade, job.attemptsStarted, job.stalledCounter];
+const idsOf = (jobs: Job[]): string[] => jobs.map((job) => job.id);
+
+describe('constructors', () => {
+  it('ask for a kiq in place of a connection', () => {
+    const none: Partial<QueueOptions> = {};
+    const withConnection = { kiq, connection: { host: 'localhost' } };
+    for (const Class of [Queue, Worker]) {
+      expect(() => Reflect.construct(Class, ['q', async () => 1, none])).toThrow(MISSING_KIQ);
+    }
+    expect(() => Reflect.construct(Queue, ['q'])).toThrow(MISSING_KIQ);
+    expect(() => new Queue('q', withConnection)).toThrow(MISSING_KIQ);
+    expect(() => new Worker('q', async () => 1, withConnection)).toThrow(MISSING_KIQ);
+  });
+
+  it('check the queue name like BullMQ', () => {
+    expect(() => new Queue('', { kiq })).toThrow('Queue name must be provided');
+    expect(() => new Queue('a:b', { kiq })).toThrow('Queue name cannot contain :');
+  });
+
+  it('accept Redis settings that mean nothing here, and refuse the rest', () => {
+    expect(() => new Queue('q', { kiq, prefix: 'p', skipVersionCheck: true })).not.toThrow();
+    const telemetry = { kiq, telemetry: {} };
+    expect(() => new Queue('q', telemetry)).toThrow(unsupported('telemetry'));
+    const lifo = { kiq, defaultJobOptions: { attempts: 2, lifo: true } };
+    expect(() => new Queue('q', lifo)).toThrow(unsupported('lifo'));
+  });
+
+  it('do not exist for QueueEvents and FlowProducer', () => {
+    expect(() => new QueueEvents('q', { kiq })).toThrow(unsupported('QueueEvents'));
+    expect(() => new FlowProducer({ kiq })).toThrow(unsupported('FlowProducer'));
+  });
+});
+
+describe('Queue.add', () => {
+  it('returns the job and stores it', async () => {
+    const opts = {
+      jobId: 'a',
+      delay: 5_000,
+      attempts: 3,
+      backoff: 100,
+      priority: 2,
+      removeOnComplete: true,
+      removeOnFail: { age: 60 },
+    };
+    const added = await queue.add('mail', { to: 'x' }, opts);
+    const expected = {
+      id: 'a',
+      name: 'mail',
+      data: { to: 'x' },
+      queueName: 'q',
+      timestamp: NOW,
+      delay: 5_000,
+      priority: 2,
+      attemptsMade: 0,
+      attemptsStarted: 0,
+      stalledCounter: 0,
+      returnvalue: null,
+      opts: { ...opts, backoff: { type: 'fixed', delay: 100 } },
+    };
+    expect(added).toMatchObject(expected);
+    expect(await queue.getJob('a')).toMatchObject(expected);
+    expect(await kiq.get({ queue: 'q', id: 'a' })).toMatchObject({
+      opts: { keepCompletedMs: 0, keepFailedMs: 60_000, backoff: { type: 'fixed', delay: 100 } },
+    });
+  });
+
+  it('merges defaultJobOptions, where the options of the job win', async () => {
+    const withDefaults = new Queue('q', { kiq, defaultJobOptions: { attempts: 5, priority: 3 } });
+    const job = await withDefaults.add('a', 1, { attempts: 2 });
+    expect(job.opts).toMatchObject({ attempts: 2, priority: 3 });
+  });
+
+  it('keeps the first job when an id is added twice', async () => {
+    await queue.add('a', 1, { jobId: 'same' });
+    expect((await queue.add('a', 2, { jobId: 'same' })).id).toBe('same');
+    expect((await queue.getJob('same'))?.data).toBe(1);
+  });
+
+  it('stores missing data as an empty object', async () => {
+    const { id } = await queue.add('a', undefined);
+    expect((await queue.getJob(id))?.data).toEqual({});
+  });
+
+  it('uses the retention of kiq when removeOnComplete is false', async () => {
+    const { id } = await queue.add('a', 1, { removeOnComplete: false });
+    expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({ attempts: 1 });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['lifo', { lifo: true }],
+    ['deduplication', { deduplication: { id: 'x' } }],
+    ['parent', { parent: { id: '1', queue: 'p' } }],
+    ['repeat', { repeat: { every: 1 } }],
+    ['keepLogs', { keepLogs: 1 }],
+    ['sizeLimit', { sizeLimit: 1 }],
+    ['stackTraceLimit', { stackTraceLimit: 1 }],
+    ['timestamp', { timestamp: 1 }],
+    ['failParentOnFailure', { failParentOnFailure: true }],
+    ['typo', { typo: 1 }],
+    ['backoff.jitter', { backoff: { type: 'fixed', delay: 1, jitter: 0.5 } }],
+    ['the backoff type custom', { backoff: { type: 'custom' } }],
+    ['a number of jobs in removeOnComplete', { removeOnComplete: 100 }],
+    ['removeOnComplete.count', { removeOnComplete: { age: 1, count: 1 } }],
+    ['removeOnFail.limit', { removeOnFail: { age: 1, limit: 1 } }],
+    ['removeOnFail without an age', { removeOnFail: {} }],
+  ])('refuses %s', async (option, opts) => {
+    await expect(queue.add('a', 1, opts)).rejects.toEqual(unsupported(option));
+    await expect(
+      queue.addBulk([
+        { name: 'a', data: 1 },
+        { name: 'b', data: 2, opts },
+      ]),
+    ).rejects.toEqual(unsupported(option));
+    expect(await queue.count()).toBe(0);
+  });
+
+  it('checks the priority like BullMQ', async () => {
+    await expect(queue.add('a', 1, { priority: 1.5 })).rejects.toThrow('Priority should not be float');
+    await expect(queue.add('a', 1, { priority: 2 ** 21 })).rejects.toThrow('between 0 and 2097151');
+  });
+
+  it('adds jobs in bulk, in order', async () => {
+    const jobs = await queue.addBulk([
+      { name: 'a', data: 1 },
+      { name: 'b', data: 2, opts: { delay: 10 } },
+      { name: 'c', data: 3 },
+    ]);
+    expect(jobs.map((job) => job.name)).toEqual(['a', 'b', 'c']);
+    expect((await queue.getWaiting()).map((job) => job.name)).toEqual(['a', 'c']);
+  });
+});
+
+describe('Queue getters', () => {
+  async function addMix(): Promise<void> {
+    await queue.add('a', 1, { jobId: 'w1' });
+    await queue.add('a', 1, { jobId: 'w2' });
+    await queue.add('a', 1, { jobId: 'low', priority: 9 });
+    await queue.add('a', 1, { jobId: 'high', priority: 1 });
+    await queue.add('a', 1, { jobId: 'later', delay: 9_000 });
+    await queue.add('a', 1, { jobId: 'soon', delay: 1_000 });
+  }
+
+  it('counts prioritized jobs apart from waiting ones', async () => {
+    await addMix();
+    expect(await queue.getJobCounts()).toEqual({
+      active: 0,
+      completed: 0,
+      delayed: 2,
+      failed: 0,
+      prioritized: 2,
+      waiting: 2,
+      'waiting-children': 0,
+    });
+    expect(await queue.getJobCounts('wait', 'delayed')).toEqual({ wait: 2, delayed: 2 });
+    expect(await queue.getJobCountByTypes('waiting', 'prioritized')).toBe(4);
+    expect(await queue.count()).toBe(6);
+  });
+
+  it('lists jobs in the order of BullMQ', async () => {
+    await addMix();
+    expect(idsOf(await queue.getWaiting())).toEqual(['w1', 'w2']);
+    expect(idsOf(await queue.getDelayed())).toEqual(['soon', 'later']);
+    expect(idsOf(await queue.getJobs('prioritized', 0, -1, true))).toEqual(['high', 'low']);
+    expect(idsOf(await queue.getJobs(['waiting', 'delayed']))).toEqual(['w2', 'w1', 'later', 'soon']);
+    expect(idsOf(await queue.getJobs(['waiting', 'delayed'], 0, 0, true))).toEqual(['w1', 'soon']);
+    expect(idsOf(await queue.getJobs(['wait', 'waiting'], 1, 5, true))).toEqual(['w2']);
+    expect(await queue.getJobs()).toHaveLength(6);
+  });
+
+  it('lists the last finished job first', async () => {
+    startWorker(async (job) => {
+      if (job.name === 'bad') throw new Error('boom');
+    });
+    for (const [jobId, name] of [
+      ['1', 'good'],
+      ['2', 'bad'],
+      ['3', 'good'],
+      ['4', 'bad'],
+    ] as const) {
+      await queue.add(name, 1, { jobId });
+      await advance(20);
+    }
+    expect(idsOf(await queue.getCompleted())).toEqual(['3', '1']);
+    expect(idsOf(await queue.getFailed())).toEqual(['4', '2']);
+    expect(idsOf(await queue.getCompleted(0, 0))).toEqual(['3']);
+  });
+
+  it('refuses the job types that kiq does not have', async () => {
+    await expect(Reflect.apply(queue.getJobCounts, queue, ['repeat'])).rejects.toEqual(
+      unsupported('the job type repeat'),
+    );
+  });
+
+  it('returns undefined for a job that does not exist', async () => {
+    expect(await queue.getJob('nope')).toBeUndefined();
+    expect(await Job.fromId(queue, 'nope')).toBeUndefined();
+  });
+});
+
+describe('remove', () => {
+  it('returns 1 for a removed or missing job and 0 for a running one', async () => {
+    await queue.add('a', 1, { jobId: 'x' });
+    expect(await queue.remove('x')).toBe(1);
+    expect(await queue.remove('x')).toBe(1);
+    const job = await queue.add('a', 1, { jobId: 'y' });
+    startWorker(() => new Promise(() => {}));
+    await advance(20);
+    expect(await queue.remove('y')).toBe(0);
+    await expect(job.remove()).rejects.toThrow('Job y could not be removed because it is locked');
+  });
+
+  it('refuses finished jobs, which kiq can not remove', async () => {
+    const job = await queue.add('a', 1);
+    startWorker(async () => 1);
+    await advance(20);
+    await expect(queue.remove(job.id)).rejects.toEqual(unsupported('remove() of a completed job'));
+    await expect(job.remove()).rejects.toEqual(unsupported('remove() of a completed job'));
+  });
+
+  it('works from the job', async () => {
+    const job = await queue.add('a', 1);
+    await job.remove();
+    expect(await job.getState()).toBe('unknown');
+  });
+});
+
+describe('Job state', () => {
+  it('has the state names of BullMQ', async () => {
+    const waiting = await queue.add('a', 1);
+    const prioritized = await queue.add('a', 1, { priority: 1 });
+    const delayed = await queue.add('a', 1, { delay: 1_000 });
+    expect(await waiting.getState()).toBe('waiting');
+    expect(await waiting.isWaiting()).toBe(true);
+    expect(await waiting.isWaitingChildren()).toBe(false);
+    expect(await prioritized.getState()).toBe('prioritized');
+    expect(await prioritized.isWaiting()).toBe(false);
+    expect(await delayed.isDelayed()).toBe(true);
+    startWorker(async (job) => {
+      expect(await job.isActive()).toBe(true);
+      if (job.id === prioritized.id) throw new Error('boom');
+    });
+    await advance(20);
+    expect(await waiting.isCompleted()).toBe(true);
+    expect(await prioritized.isFailed()).toBe(true);
+  });
+
+  it('turns into JSON without the queue', async () => {
+    const job = await queue.add('a', { x: 1 });
+    expect(JSON.parse(JSON.stringify(job))).toMatchObject({ id: job.id, name: 'a', data: { x: 1 } });
+    expect(job.toJSON()).not.toHaveProperty('kiq');
+  });
+});
+
+describe('job schedulers', () => {
+  it('adds the next job and runs it on time', async () => {
+    const runs: unknown[] = [];
+    const every = 60_000;
+    const next = Math.ceil((NOW + 1) / every) * every;
+    const first = await queue.upsertJobScheduler('report', { every }, { name: 'r', data: { x: 1 } });
+    expect(first).toMatchObject({ name: 'r', data: { x: 1 }, delay: next - NOW });
+    expect(await queue.getDelayed()).toHaveLength(1);
+    startWorker(async (job) => void runs.push([job.name, job.data, Date.now() - next]));
+    await advance(next - NOW + every + 100);
+    expect(runs).toEqual([
+      ['r', { x: 1 }, expect.any(Number)],
+      ['r', { x: 1 }, expect.any(Number)],
+    ]);
+  });
+
+  it('uses the scheduler id as the name, and an empty object as the data', async () => {
+    const job = await queue.upsertJobScheduler('nightly', {
+      pattern: '0 3 * * *',
+      tz: 'America/Mexico_City',
+    });
+    expect(job).toMatchObject({ name: 'nightly', data: {} });
+    expect(new Date(NOW + (job?.delay ?? 0)).toISOString()).toBe('2023-11-15T09:00:00.000Z');
+  });
+
+  it('replaces a scheduler with the same id, and keeps it when the new options are wrong', async () => {
+    await queue.upsertJobScheduler('s', { every: 60_000 }, { data: 1 });
+    await queue.upsertJobScheduler('s', { every: 90_000 }, { data: 2, opts: { attempts: 4 } });
+    await expect(queue.upsertJobScheduler('s', { pattern: 'nonsense' })).rejects.toThrow();
+    const jobs = await queue.getDelayed();
+    expect(jobs.map((job) => [job.data, job.opts.attempts])).toEqual([[2, 4]]);
+  });
+
+  it('keeps the schedulers of two queues apart', async () => {
+    const other = new Queue('other', { kiq });
+    await queue.upsertJobScheduler('s', { every: 60_000 });
+    await other.upsertJobScheduler('s', { every: 60_000 });
+    expect(await queue.removeJobScheduler('s')).toBe(true);
+    expect(await queue.removeJobScheduler('s')).toBe(false);
+    expect([await queue.count(), await other.count()]).toEqual([0, 1]);
+    await other.close();
+  });
+
+  it('starts the scheduler once and stops it on close', async () => {
+    const start = vi.spyOn(kiq, 'startScheduler');
+    const stop = vi.spyOn(kiq, 'stopScheduler');
+    await queue.upsertJobScheduler('a', { every: 60_000 });
+    await queue.upsertJobScheduler('b', { every: 60_000 });
+    await queue.close();
+    await queue.close();
+    expect([start.mock.calls.length, stop.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('resolves to nothing when the next job is too far away for the backend', async () => {
+    const memory = memoryBackend();
+    const capabilities = { ...memory.capabilities, maxDelayMs: 10_000 };
+    const near = new Queue('q', { kiq: testKiq({ backend: { ...memory, capabilities } }) });
+    expect(await near.upsertJobScheduler('s', { every: 86_400_000 })).toBeUndefined();
+    await near.close();
+  });
+
+  it('rejects and schedules nothing when the first job can not be stored', async () => {
+    const memory = memoryBackend();
+    const add = vi.spyOn(memory, 'add').mockRejectedValue(new Error('connection lost'));
+    const logger = { ...console, error: vi.fn() };
+    const broken = new Queue('q', { kiq: testKiq({ backend: memory, logger }) });
+    await expect(broken.upsertJobScheduler('s', { every: 60_000 })).rejects.toThrow('connection lost');
+    await advance(5_000);
+    expect(add).toHaveBeenCalledTimes(1);
+    await broken.close();
+  });
+
+  it('refuses other repeat options', async () => {
+    const limited = { every: 1_000, limit: 3 };
+    await expect(queue.upsertJobScheduler('s', limited)).rejects.toEqual(unsupported('limit'));
+    await expect(queue.upsertJobScheduler('s', { every: 1, pattern: '* * * * *' })).rejects.toThrow('Both');
+    await expect(queue.upsertJobScheduler('s', {})).rejects.toThrow('Either');
+  });
+});
+
+describe('Worker', () => {
+  it('passes the job, a token and a signal to the processor', async () => {
+    const calls: unknown[][] = [];
+    const worker = startWorker(async (...args) => void calls.push(args));
+    await queue.add('mail', { to: 'x' });
+    await advance(20);
+    expect(calls).toEqual([[expect.any(Job), expect.stringContaining(worker.id), expect.any(AbortSignal)]]);
+  });
+
+  it('emits active and completed with the numbers of BullMQ', async () => {
+    const seen: unknown[] = [];
+    const worker = startWorker<unknown, string, string>(async (job) => {
+      seen.push(['processor', numbersOf(job), job.processedOn]);
+      return 'done';
+    });
+    worker.on('active', (job, prev) => seen.push(['active', numbersOf(job), prev]));
+    worker.on('completed', (job, result, prev) => {
+      seen.push(['completed', numbersOf(job), result, prev, job.returnvalue, job.finishedOn]);
+    });
+    const { id } = await queue.add('a', 1);
+    await advance(20);
+    const at = expect.any(Number);
+    expect(seen).toEqual([
+      ['active', [0, 1, 0], 'waiting'],
+      ['processor', [0, 1, 0], at],
+      ['completed', [1, 1, 0], 'done', 'active', 'done', at],
+    ]);
+    const stored = await queue.getJob(id);
+    expect(stored).toMatchObject({ attemptsMade: 1, attemptsStarted: 1, returnvalue: 'done' });
+    expect(stored).toMatchObject({ processedOn: at, finishedOn: at });
+  });
+
+  it('hands the same job object to the processor and the listeners', async () => {
+    const seen = new Set<unknown>();
+    const worker = startWorker(async (job) => void seen.add(job));
+    worker.on('active', (job) => seen.add(job));
+    worker.on('completed', (job) => seen.add(job));
+    await queue.add('a', 1);
+    await advance(20);
+    expect(seen.size).toBe(1);
+  });
+
+  it('emits failed on every attempt, with attemptsMade as in BullMQ', async () => {
+    const seen: unknown[] = [];
+    const worker = startWorker(async (job) => {
+      seen.push(['processor', job.attemptsMade, job.delay]);
+      throw new Error(`boom ${job.attemptsMade}`);
+    });
+    worker.on('failed', (job, error, prev) => {
+      seen.push(['failed', job.attemptsMade, error.message, prev, job.delay, job.finishedOn !== undefined]);
+    });
+    const { id } = await queue.add('a', 1, { attempts: 3, backoff: { type: 'exponential', delay: 1_000 } });
+    await advance(500);
+    expect(await queue.getJob(id)).toMatchObject({
+      attemptsMade: 1,
+      attemptsStarted: 1,
+      failedReason: 'boom 0',
+      delay: 1_000,
+    });
+    await advance(4_000);
+    expect(seen).toEqual([
+      ['processor', 0, 0],
+      ['failed', 1, 'boom 0', 'active', 1_000, false],
+      ['processor', 1, 0],
+      ['failed', 2, 'boom 1', 'active', 2_000, false],
+      ['processor', 2, 0],
+      ['failed', 3, 'boom 2', 'active', 0, true],
+    ]);
+    expect(await queue.getJob(id)).toMatchObject({
+      attemptsMade: 3,
+      attemptsStarted: 3,
+      failedReason: 'boom 2',
+      returnvalue: null,
+    });
+  });
+
+  it('fails at once on UnrecoverableError', async () => {
+    expect(UnrecoverableError).toBe(errors.UnrecoverableError);
+    startWorker(async () => {
+      throw new UnrecoverableError('no');
+    });
+    const job = await queue.add('a', 1, { attempts: 5 });
+    await advance(20);
+    expect(await queue.getJob(job.id)).toMatchObject({ attemptsMade: 1, failedReason: 'no' });
+    expect(await job.isFailed()).toBe(true);
+  });
+
+  it('counts a stall as started but not as made', async () => {
+    const memory = memoryBackend();
+    kiq = testKiq({ backend: memory });
+    queue = new Queue('q', { kiq });
+    const { id } = await queue.add('a', 1);
+    await memory.claim({ queue: 'q', max: 1, leaseMs: 100 });
+    await advance(200);
+    const seen: unknown[] = [];
+    const worker = startWorker(async (job) => void seen.push(numbersOf(job)));
+    worker.on('stalled', (jobId, prev) => seen.push([jobId, prev]));
+    await advance(20);
+    expect(seen).toEqual([
+      [id, 'active'],
+      [0, 2, 1],
+    ]);
+    expect(await queue.getJob(id)).toMatchObject({ attemptsMade: 1, attemptsStarted: 2, stalledCounter: 1 });
+  });
+
+  it('fails a job that stalled more than maxStalledCount', async () => {
+    const memory = memoryBackend();
+    kiq = testKiq({ backend: memory });
+    queue = new Queue('q', { kiq });
+    await queue.add('a', 1, { attempts: 3 });
+    await memory.claim({ queue: 'q', max: 1, leaseMs: 100 });
+    await advance(200);
+    const seen: unknown[] = [];
+    const processor = vi.fn(async () => {});
+    const worker = startWorker(processor, { maxStalledCount: 0 });
+    worker.on('active', (job) => seen.push(['active', numbersOf(job)]));
+    worker.on('failed', (job, error) => seen.push(['failed', numbersOf(job), error.message]));
+    await advance(20);
+    expect(processor).not.toHaveBeenCalled();
+    expect(seen).toEqual([
+      ['active', [0, 2, 1]],
+      ['failed', [1, 2, 1], 'job stalled more than allowable limit'],
+    ]);
+  });
+
+  it('forgets finished jobs at once with removeOnComplete', async () => {
+    startWorker(async () => 1);
+    const { id } = await queue.add('a', 1, { removeOnComplete: true });
+    await advance(20);
+    expect(await queue.getJob(id)).toBeUndefined();
+  });
+
+  it('runs one job at a time by default, and as many as concurrency allows', async () => {
+    const peakWith = async (opts: Partial<WorkerOptions>): Promise<number> => {
+      let running = 0;
+      let peak = 0;
+      const worker = startWorker(async () => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        running -= 1;
+      }, opts);
+      await queue.addBulk([1, 2, 3, 4].map((data) => ({ name: 'a', data })));
+      await advance(500);
+      await worker.close();
+      return peak;
+    };
+    expect(await peakWith({})).toBe(1);
+    expect(await peakWith({ concurrency: 3 })).toBe(3);
+  });
+
+  it('maps limiter and lockDuration', async () => {
+    const worker = vi.spyOn(kiq, 'worker');
+    const startedAt: number[] = [];
+    startWorker(async () => void startedAt.push(Date.now()), {
+      limiter: { max: 1, duration: 1_000 },
+      lockDuration: 5_000,
+    });
+    expect(worker).toHaveBeenCalledWith(expect.objectContaining({ leaseMs: 5_000, maxStalledCount: 1 }));
+    await queue.addBulk([1, 2].map((data) => ({ name: 'a', data })));
+    await advance(1_500);
+    const [first = 0, second = 0] = startedAt;
+    expect(second - first).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it('waits for run() when autorun is false', async () => {
+    const worker = startWorker(async () => 1, { autorun: false });
+    const job = await queue.add('a', 1);
+    await advance(100);
+    expect([worker.isRunning(), await job.getState()]).toEqual([false, 'waiting']);
+    const run = worker.run();
+    await expect(worker.run()).rejects.toThrow('Worker is already running.');
+    await advance(100);
+    expect([worker.isRunning(), await job.getState()]).toEqual([true, 'completed']);
+    await worker.close();
+    await run;
+    expect(worker.isRunning()).toBe(false);
+  });
+
+  it('emits ready, closing and closed, and lets running jobs finish', async () => {
+    const events: string[] = [];
+    const worker = startWorker(() => new Promise((resolve) => setTimeout(resolve, 60_000, 'slow')));
+    worker.on('ready', () => events.push('ready'));
+    worker.on('closing', (message) => events.push(message));
+    worker.on('completed', () => events.push('completed'));
+    worker.on('closed', () => events.push('closed'));
+    await worker.waitUntilReady();
+    await queue.waitUntilReady();
+    await queue.add('a', 1);
+    await advance(100);
+    const closed = worker.close();
+    expect(worker.isRunning()).toBe(true);
+    await advance(60_000);
+    await closed;
+    expect(events).toEqual(['ready', 'closing queue', 'completed', 'closed']);
+  });
+
+  it('gives running jobs back on close(true)', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const worker = startWorker((_job, _token, signal) => {
+      signals.push(signal);
+      return new Promise(() => {});
+    });
+    const job = await queue.add('a', 1);
+    await advance(20);
+    const closed = worker.close(true);
+    await advance(0);
+    await closed;
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+    expect(await job.getState()).toBe('waiting');
+  });
+
+  it('turns a listener that throws into an error event', async () => {
+    const seen: string[] = [];
+    const worker = startWorker(async () => 1);
+    worker.on('active', () => {
+      throw new Error('bad listener');
+    });
+    worker.on('error', (error) => seen.push(error.message));
+    const job = await queue.add('a', 1);
+    await advance(20);
+    expect(seen).toEqual(['bad listener']);
+    expect(await job.isCompleted()).toBe(true);
+  });
+
+  it('logs an error that nobody listens to, and does not crash', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const memory = memoryBackend();
+    vi.spyOn(memory, 'claim').mockRejectedValueOnce(new Error('connection lost'));
+    kiq = testKiq({ backend: memory });
+    queue = new Queue('q', { kiq });
+    startWorker(async () => 1);
+    const job = await queue.add('a', 1);
+    await advance(50);
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: 'connection lost' }));
+    expect(await job.isCompleted()).toBe(true);
+  });
+
+  it('exposes its name, options and concurrency', () => {
+    const worker = startWorker(async () => 1, { concurrency: 7 });
+    expect(worker).toMatchObject({ name: 'q', concurrency: 7, opts: { concurrency: 7, autorun: true } });
+    expect(() => {
+      worker.concurrency = 2;
+    }).toThrow(unsupported('changing concurrency'));
+  });
+
+  it('accepts the Redis settings that mean nothing here', () => {
+    const redis = { stalledInterval: 1, drainDelay: 1, lockRenewTime: 1, skipStalledCheck: true };
+    expect(() => startWorker(async () => 1, { ...redis, prefix: 'p', skipVersionCheck: true })).not.toThrow();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['useWorkerThreads', { useWorkerThreads: true }],
+    ['settings', { settings: { backoffStrategy: () => 1 } }],
+    ['telemetry', { telemetry: {} }],
+    ['metrics', { metrics: {} }],
+    ['removeOnComplete', { removeOnComplete: { count: 1 } }],
+    ['removeOnFail', { removeOnFail: { count: 1 } }],
+    ['maxStartedAttempts', { maxStartedAttempts: 1 }],
+    ['limiter.groupKey', { limiter: { max: 1, duration: 1, groupKey: 'x' } }],
+  ])('refuses the option %s', (option, opts) => {
+    expect(() => new Worker('q', async () => 1, { kiq, ...opts })).toThrow(unsupported(option));
+  });
+
+  it('refuses sandboxed and missing processors, and wrong limits', () => {
+    const build = (processor: unknown) => () => Reflect.construct(Worker, ['q', processor, { kiq }]);
+    expect(build('./processor.js')).toThrow(unsupported('a sandboxed processor'));
+    expect(build(new URL('file:///processor.js'))).toThrow(unsupported('a sandboxed processor'));
+    expect(build(null)).toThrow(unsupported('a worker without a processor'));
+    expect(build(undefined)).toThrow(unsupported('a worker without a processor'));
+    expect(() => startWorker(async () => 1, { concurrency: 0 })).toThrow('concurrency must be');
+    expect(() => startWorker(async () => 1, { maxStalledCount: -1 })).toThrow('maxStalledCount must be');
+  });
+
+  it.each(['progress', 'drained', 'paused', 'resumed', 'lockRenewalFailed'])(
+    'refuses listeners for %s',
+    (event) => {
+      const worker = startWorker(async () => 1);
+      for (const method of ['on', 'once', 'addListener', 'prependListener'] as const) {
+        expect(() => Reflect.apply(worker[method], worker, [event, () => {}])).toThrow(
+          unsupported(`the ${event} event`),
+        );
+      }
+    },
+  );
+});
+
+describe('methods that kiq does not have', () => {
+  const PRIVATE = new Set([
+    ...['constructor', 'emit', 'on', 'off', 'once', 'createBackend', 'base64Name', 'clientName'],
+    ...['checkConnectionError', 'recordJobAddedMetric', 'addJob', 'commandByType', 'sanitizeJobTypes'],
+    ...['baseGetClients', 'parseClientList', 'createLockManager', 'createSandbox', 'callProcessJob'],
+    ...['createJob', 'waitForRateLimit', 'mainLoop', '_getNextJob', 'isRateLimited', 'moveToActive'],
+    ...['waitForJob', 'getBlockTimeout', 'getRateLimitDelay', 'updateDelays', 'nextJobFromJobData'],
+    ...['getUnrecoverableErrorMessage', 'handleCompleted', 'handleFailed', 'stalledChecker'],
+    ...['whenCurrentJobsFinished', 'retryIfFailed', 'moveStalledJobsToWait', 'moveLimitedBackToWait'],
+    ...['shouldRetryJob', 'getSpanOperation', 'recordJobMetrics', 'isInState', 'validateOptions'],
+    ...['updateStacktrace', 'setSpanJobAttributes'],
+  ]);
+
+  function publicMethods(prototype: object): string[] {
+    const names: string[] = [];
+    let level: object | null = prototype;
+    while (level && Object.hasOwn(level, 'constructor') && level.constructor.name !== 'EventEmitter') {
+      const descriptors = Object.entries(Object.getOwnPropertyDescriptors(level));
+      names.push(...descriptors.filter(([, { value }]) => typeof value === 'function').map(([name]) => name));
+      level = Object.getPrototypeOf(level);
+      if (level === Object.prototype) break;
+    }
+    return names.filter((name) => !PRIVATE.has(name));
+  }
+
+  it('exist for everything BullMQ has', async () => {
+    const targets = [
+      [BullQueue.prototype, queue],
+      [BullWorker.prototype, startWorker(async () => 1)],
+      [BullJob.prototype, await queue.add('a', 1)],
+    ] as const;
+    for (const [theirs, ours] of targets) {
+      const missing = publicMethods(theirs).filter((name) => typeof Reflect.get(ours, name) !== 'function');
+      expect(missing).toEqual([]);
+    }
+  });
+
+  it('throw an error with the name of the method', async () => {
+    const job = await queue.add('a', 1);
+    const worker = startWorker(async () => 1);
+    expect(() => queue.pause()).toThrow(unsupported('pause'));
+    expect(() => queue.obliterate({ force: true })).toThrow(unsupported('obliterate'));
+    expect(() => queue.setGlobalConcurrency(1)).toThrow(unsupported('setGlobalConcurrency'));
+    expect(() => worker.pause()).toThrow(unsupported('pause'));
+    expect(() => worker.rateLimit(1)).toThrow(unsupported('rateLimit'));
+    expect(() => Worker.RateLimitError()).toThrow(unsupported('RateLimitError'));
+    expect(() => job.updateProgress(1)).toThrow(unsupported('updateProgress'));
+    expect(() => job.waitUntilFinished()).toThrow(unsupported('waitUntilFinished'));
+    expect(() => job.addJob()).toThrow(unsupported('addJob'));
+    expect(() => Job.create()).toThrow(unsupported('create'));
+  });
+});
+
+it('has the generic parameters of BullMQ', () => {
+  const typed = new Queue<{ to: string }, number, 'mail'>('typed', { kiq });
+  expectTypeOf(typed.add).parameter(0).toEqualTypeOf<'mail'>();
+  expectTypeOf(typed.add).parameter(1).toEqualTypeOf<{ to: string }>();
+  expectTypeOf(typed.getJob).returns.resolves.toEqualTypeOf<
+    Job<{ to: string }, number, 'mail'> | undefined
+  >();
+  const worker = new Worker('typed', async (job: Job<{ to: string }>) => job.data.to.length, { kiq });
+  workers.push(worker);
+  worker.on('completed', (job, result) => {
+    expectTypeOf(job.data).toEqualTypeOf<{ to: string }>();
+    expectTypeOf(result).toEqualTypeOf<number>();
+  });
+});

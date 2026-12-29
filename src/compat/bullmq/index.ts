@@ -1,0 +1,25 @@
+export { UnrecoverableError } from '../../errors.js';
+export type { Untyped } from '../untyped.js';
+export { Job } from './job.js';
+export type {
+  BackoffOptions,
+  BulkJobOptions,
+  DefaultJobOptions,
+  JobsOptions,
+  KeepJobs,
+} from './job-options.js';
+export type { JobState, JobType } from './job-state.js';
+export { Queue, type QueueOptions } from './queue.js';
+export type {
+  JobSchedulerTemplate,
+  JobSchedulerTemplateOptions,
+  RepeatOptions,
+} from './scheduler-options.js';
+export { FlowProducer, QueueEvents } from './unsupported.js';
+export {
+  type Processor,
+  type RateLimiterOptions,
+  Worker,
+  type WorkerEvents,
+  type WorkerOptions,
+} from './worker.js';

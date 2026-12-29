@@ -1,0 +1,199 @@
+import { toError } from '../../run-job.js';
+import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
+import type { Worker } from '../../worker.js';
+import type { Untyped } from '../untyped.js';
+import { bullBackoffDelay } from './backoff.js';
+import { emitSafely, forwardEvents } from './events.js';
+import { Job } from './job.js';
+import { assertQueueOptions, toKiqOptions } from './options.js';
+import { callHandler, DEFAULT_JOB_NAME, parseProcessArgs } from './process-args.js';
+import { QueueGetters } from './queue-getters.js';
+import { isTooFarAway, nextSlotOptions, toSchedule } from './repeat.js';
+import { type NewBullJob, newRecord, sendJob } from './send.js';
+import { useBullTimeoutError } from './timeout.js';
+import type {
+  AddArgs,
+  AdvancedSettings,
+  BulkJob,
+  JobOptions,
+  ProcessArgs,
+  ProcessFunction,
+  QueueOptions,
+  RemoveRepeatableArgs,
+  RepeatOptions,
+} from './types.js';
+import {
+  addUnsupportedQueueMethods,
+  assertSupportedEvent,
+  type UnsupportedQueueMethods,
+  unsupported,
+} from './unsupported.js';
+
+// biome-ignore lint/correctness/noUnusedVariables: the class it merges with has the same type parameter
+export interface Queue<T = Untyped> extends UnsupportedQueueMethods {}
+
+/** A Bull queue that stores its jobs in kiq. */
+// biome-ignore lint/suspicious/noUnsafeDeclarationMerging: addUnsupportedQueueMethods defines these methods
+export class Queue<T = Untyped> extends QueueGetters<T> {
+  closing: Promise<void> | undefined;
+  readonly #defaults: JobOptions;
+  readonly #settings: AdvancedSettings;
+  readonly #handlers: Map<string, ProcessFunction<T>> = new Map();
+  readonly #jobs: WeakMap<JobRecord, Job<T>> = new WeakMap();
+  readonly #workers: Worker[] = [];
+  readonly #closed: Promise<void>;
+  #markClosed: () => void = () => {};
+  #runsScheduler = false;
+
+  constructor(name: string, options: QueueOptions) {
+    assertQueueOptions(options);
+    super(name, options.kiq);
+    const { kiq, limiter, defaultJobOptions = {}, settings = {} } = options;
+    const { repeat, ...defaults } = defaultJobOptions;
+    toKiqOptions(defaults);
+    if (repeat) toSchedule({ queue: name, name: DEFAULT_JOB_NAME, jobId: undefined, repeat });
+    if (limiter) kiq.queue(name, { rateLimit: { max: limiter.max, durationMs: limiter.duration } });
+    this.#defaults = defaultJobOptions;
+    this.#settings = settings;
+    this.#closed = new Promise((resolve) => {
+      this.#markClosed = resolve;
+    });
+    this.on('error', () => {});
+    this.on('newListener', assertSupportedEvent);
+  }
+
+  get client(): never {
+    throw unsupported('client');
+  }
+
+  async add(...args: AddArgs<T>): Promise<Job<T>> {
+    const [name, data, given] = isNamed(args) ? args : ([DEFAULT_JOB_NAME, ...args] as const);
+    const { repeat, ...opts } = { ...this.#defaults, ...given };
+    const job = { name, data, opts: toKiqOptions(opts) };
+    return repeat ? this.#addRepeatable(job, repeat) : this.#add(job);
+  }
+
+  async addBulk(jobs: BulkJob<T>[]): Promise<Job<T>[]> {
+    const checked = jobs.map(({ name, data, opts: given }) => {
+      const { repeat, ...opts } = { ...this.#defaults, ...given };
+      if (repeat) throw unsupported('repeat in addBulk');
+      return { name: name ?? DEFAULT_JOB_NAME, data, opts: toKiqOptions(opts) };
+    });
+    const added: Job<T>[] = [];
+    for (const job of checked) added.push(await this.#add(job));
+    return added;
+  }
+
+  /** Each call adds its concurrency to the total of the queue. The promise resolves when the queue closes. */
+  process(...args: ProcessArgs<T>): Promise<void> {
+    const { name, concurrency, handler } = parseProcessArgs(args);
+    if (this.#handlers.has(name)) throw new Error(`Cannot define the same handler twice ${name}`);
+    this.#handlers.set(name, handler);
+    return this.#consume(concurrency);
+  }
+
+  async removeRepeatable(...args: RemoveRepeatableArgs): Promise<void> {
+    const [name, { jobId, ...repeat }] = args.length === 2 ? args : ([DEFAULT_JOB_NAME, args[0]] as const);
+    await this.kiq.unschedule(toSchedule({ queue: this.name, name, jobId, repeat }).name);
+  }
+
+  async isReady(): Promise<this> {
+    return this;
+  }
+
+  /** Always false, because kiq can't pause a queue. */
+  async isPaused(): Promise<boolean> {
+    return false;
+  }
+
+  /** Waits for running jobs, or gives them back at once with `doNotWaitJobs`. */
+  close(doNotWaitJobs = false): Promise<void> {
+    this.closing ??= this.#close(doNotWaitJobs ? 0 : Number.POSITIVE_INFINITY);
+    return this.closing;
+  }
+
+  protected override toJob(record: JobRecord): Job<T> {
+    const known = this.#jobs.get(record);
+    if (known) return known;
+    const handle = this.kiq.handle({ queue: this.name, id: record.id });
+    const job = new Job<T>({ queue: this, handle, record });
+    this.#jobs.set(record, job);
+    return job;
+  }
+
+  async #add(job: NewBullJob<T>): Promise<Job<T>> {
+    const createdAt = Date.now();
+    const { id } = await sendJob({ kiq: this.kiq, queue: this.name, ...job });
+    const added = this.toJob(newRecord({ queue: this.name, id, createdAt, ...job }));
+    if (added.delay === 0) emitSafely(this, () => this.emit('waiting', id, null));
+    return added;
+  }
+
+  async #addRepeatable(job: NewBullJob<T>, repeat: RepeatOptions): Promise<Job<T>> {
+    const { jobId, ...options } = job.opts;
+    const schedule = toSchedule({ queue: this.name, name: job.name, jobId, repeat });
+    const slot = { ...job, opts: { ...options, ...(await nextSlotOptions({ options, schedule })) } };
+    const first = await this.#add(slot).catch((error) => {
+      if (!isTooFarAway(error)) throw error;
+      return this.toJob(newRecord({ queue: this.name, createdAt: Date.now(), ...slot }));
+    });
+    const kiq = (_: T, next: KiqJobOptions = {}): Promise<{ cancel(): Promise<boolean> }> =>
+      sendJob({ kiq: this.kiq, queue: this.name, ...job, opts: { ...options, ...next } });
+    this.kiq.schedule({ options, kiq }, job.data, schedule);
+    if (!this.#runsScheduler) this.kiq.startScheduler();
+    this.#runsScheduler = true;
+    return first;
+  }
+
+  async #consume(concurrency: number): Promise<void> {
+    try {
+      await Promise.resolve();
+      if (!Number.isInteger(concurrency)) throw new Error('Cannot set Float as concurrency');
+      if (concurrency !== 0 && !this.closing) await this.#startWorker(concurrency);
+    } catch (error) {
+      emitSafely(this, () => this.emit('error', toError(error)));
+      throw error;
+    }
+    await this.#closed;
+  }
+
+  #startWorker(concurrency: number): Promise<void> {
+    const { lockDuration, maxStalledCount = 1 } = this.#settings;
+    const worker = this.kiq.worker({
+      queues: [this.name],
+      concurrency,
+      maxStalledCount,
+      backoffDelay: bullBackoffDelay,
+      ...(lockDuration ? { leaseMs: lockDuration } : {}),
+      handler: (_, { job, signal }) => {
+        useBullTimeoutError({ signal, timeoutMs: job.opts.timeoutMs });
+        return this.#run(job);
+      },
+    });
+    this.#workers.push(worker);
+    forwardEvents<T>({ worker, queue: this, maxStalledCount, toJob: (record) => this.toJob(record) });
+    return worker.start();
+  }
+
+  #run(record: JobRecord): Promise<unknown> {
+    const handler = this.#handlers.get(record.name) ?? this.#handlers.get('*');
+    if (!handler) throw new Error(`Missing process handler for job type ${record.name}`);
+    const job = this.toJob(record);
+    const jobPromise = callHandler(handler, job);
+    emitSafely(this, () => this.emit('active', job, jobPromise, 'waiting'));
+    return jobPromise;
+  }
+
+  async #close(timeoutMs: number): Promise<void> {
+    await Promise.all(this.#workers.map((worker) => worker.close(timeoutMs)));
+    if (this.#runsScheduler) await this.kiq.stopScheduler();
+    this.#markClosed();
+    emitSafely(this, () => this.emit('close'));
+  }
+}
+
+addUnsupportedQueueMethods(Queue.prototype);
+
+function isNamed<T>(args: AddArgs<T>): args is [name: string, data: T, opts?: JobOptions | undefined] {
+  return typeof args[0] === 'string';
+}
