@@ -1,0 +1,203 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
+import { expiryOf } from '../../retention.js';
+import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
+import addSql from './add.sql';
+import claimSql from './claim.sql';
+import countsSql from './counts.sql';
+import createTablesSql from './create-tables.sql';
+import extendSql from './extend.sql';
+import finishSql from './finish.sql';
+import getSql from './get.sql';
+import listSql from './list.sql';
+import rateLimitSql from './rate-limit.sql';
+import releaseSql from './release.sql';
+import removeSql from './remove.sql';
+import retrySql from './retry.sql';
+
+export interface PostgresBackendOptions {
+  pool: Pool;
+  schema?: string;
+}
+
+interface HeldJob {
+  job: JobRef & { opts: JobOptions };
+  token: string;
+}
+
+interface Finish {
+  state: 'completed' | 'failed';
+  result?: unknown;
+  error?: string;
+}
+
+const DEFAULT_SCHEMA = 'kiq';
+const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
+
+/** The SQL that creates the tables, one string per migration, to run with your own migration tool. */
+export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
+  return [createTablesSql].map(schemaWriter(schema));
+}
+
+/** Keeps jobs in Postgres. Run `migrations()` first. */
+export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBackendOptions): Backend {
+  const inSchema = schemaWriter(schema);
+
+  function statement(sql: string): (values: unknown[]) => Promise<{ rows: unknown[]; changed: boolean }> {
+    const text = inSchema(sql);
+    return async (values) => {
+      const { rows, rowCount } = await pool.query(text, values);
+      return { rows, changed: rowCount === 1 };
+    };
+  }
+
+  const run = {
+    add: statement(addSql),
+    claim: statement(claimSql),
+    counts: statement(countsSql),
+    extend: statement(extendSql),
+    finish: statement(finishSql),
+    get: statement(getSql),
+    list: statement(listSql),
+    rateLimit: statement(rateLimitSql),
+    release: statement(releaseSql),
+    remove: statement(removeSql),
+    retry: statement(retrySql),
+  };
+
+  async function finish({ job, token }: HeldJob, { state, result, error }: Finish): Promise<boolean> {
+    const finishedAt = Date.now();
+    const expiresAt = expiryOf({ opts: job.opts, state, finishedAt });
+    const { changed } = await run.finish([
+      job.queue,
+      job.id,
+      token,
+      state,
+      finishedAt,
+      expiresAt,
+      JSON.stringify(result),
+      JSON.stringify(error),
+    ]);
+    return changed;
+  }
+
+  async function leaseOrFail(row: unknown, token: string): Promise<Lease[]> {
+    const fields = readObject(row, 'row');
+    try {
+      return [{ job: decodeRow(fields), token, stalled: fields['stalled'] === true }];
+    } catch (error) {
+      const job = { queue: readString(fields, 'queue'), id: readString(fields, 'id'), opts: {} };
+      await finish({ job, token }, { state: 'failed', error: String(error) });
+      return [];
+    }
+  }
+
+  return {
+    name: 'postgres',
+    capabilities: {
+      priority: true,
+      maxDelayMs: Number.POSITIVE_INFINITY,
+      maxPayloadBytes: 64 * 1024 * 1024,
+    },
+
+    async add(job) {
+      const now = Date.now();
+      const { changed } = await run.add([
+        job.queue,
+        job.id,
+        job.name,
+        JSON.stringify(job.data),
+        JSON.stringify(job.meta),
+        JSON.stringify(job.opts),
+        job.opts.priority ?? 0,
+        job.runAt > now ? 'delayed' : 'waiting',
+        job.runAt,
+        job.createdAt,
+        now,
+      ]);
+      return { id: job.id, created: changed };
+    },
+
+    async claim({ queue, max, leaseMs }) {
+      const now = Date.now();
+      const token = randomUUID();
+      const { rows } = await run.claim([queue, now, max, token, now + leaseMs]);
+      const leases = await Promise.all(rows.map((row) => leaseOrFail(row, token)));
+      return leases.flat();
+    },
+
+    async extend({ lease: { job, token }, leaseMs }) {
+      const { changed } = await run.extend([job.queue, job.id, token, Date.now() + leaseMs]);
+      return changed;
+    },
+
+    complete: ({ lease, result }) => finish(lease, { state: 'completed', result }),
+
+    async retry({ lease: { job, token }, error, runAt }) {
+      const { changed } = await run.retry([job.queue, job.id, token, runAt, JSON.stringify(error)]);
+      return changed;
+    },
+
+    fail: ({ lease, error }) => finish(lease, { state: 'failed', error }),
+
+    async release({ lease: { job, token } }) {
+      const { changed } = await run.release([job.queue, job.id, token]);
+      return changed;
+    },
+
+    async remove({ queue, id }) {
+      const { changed } = await run.remove([queue, id]);
+      return changed;
+    },
+
+    async get({ queue, id }) {
+      const { rows } = await run.get([queue, id, Date.now()]);
+      return rows.length === 0 ? null : decodeRow(rows[0]);
+    },
+
+    async list({ queue, state, limit }) {
+      const { rows } = await run.list([queue, state, Date.now(), limit]);
+      return rows.flatMap((row) => skipCorrupt(() => decodeRow(row)));
+    },
+
+    async counts({ queue }) {
+      const { rows } = await run.counts([queue, Date.now()]);
+      const fields = readObject(rows[0], 'counts');
+      return {
+        waiting: readNumber(fields, 'waiting'),
+        delayed: readNumber(fields, 'delayed'),
+        active: readNumber(fields, 'active'),
+        completed: readNumber(fields, 'completed'),
+        failed: readNumber(fields, 'failed'),
+      };
+    },
+
+    async rateLimit({ key, max, windowMs }) {
+      const now = Date.now();
+      const { rows } = await run.rateLimit([key, now, now + windowMs, max]);
+      const window = readObject(rows[0], 'rate limit');
+      return readNumber(window, 'used') > max ? readNumber(window, 'ends_at') - now : 0;
+    },
+
+    async close() {},
+  };
+}
+
+function schemaWriter(schema: string): (sql: string) => string {
+  if (!SCHEMA_NAME.test(schema)) throw new RangeError(`invalid schema name ${JSON.stringify(schema)}`);
+  return (sql) => sql.replace(/\bkiq\b/g, `"${schema}"`);
+}
+
+function decodeRow(row: unknown): JobRecord {
+  const fields = readObject(row, 'row');
+  return decodeJob({
+    ...fields,
+    runAt: fields['run_at'],
+    createdAt: fields['created_at'],
+    attemptsMade: fields['attempts_made'],
+    stalledCount: fields['stalled_count'],
+    startedAt: fields['started_at'],
+    finishedAt: fields['finished_at'],
+  });
+}
