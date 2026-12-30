@@ -25,24 +25,23 @@ const textFiles: Plugin = {
   },
 };
 
-const integration = ['emulator-smoke', 'postgres', 'redis', 'redis-cluster', 'dynamodb', 'sqs', 's3'].map(
-  (name) => `test/${name}.test.ts`,
-);
 const shared = { plugins: [textFiles], resolve: { alias } };
 
 export default defineConfig({
   test: {
+    coverage: { include: ['src/**/*.ts'], thresholds: { 100: true } },
     projects: [
       {
         ...shared,
         test: {
           name: 'unit',
           include: ['test/*.test.ts'],
-          exclude: [...integration, 'test/soak.test.ts'],
+          exclude: ['test/soak.test.ts'],
           typecheck: { enabled: true, include: ['test/*.test-d.ts'] },
+          testTimeout: 60_000,
+          hookTimeout: 60_000,
         },
       },
-      { ...shared, test: { name: 'int', include: integration, testTimeout: 60_000, hookTimeout: 60_000 } },
       {
         ...shared,
         test: { name: 'diff', include: ['test/differential/**/*.diff.test.ts'], testTimeout: 60_000 },

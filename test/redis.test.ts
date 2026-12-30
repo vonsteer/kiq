@@ -103,3 +103,12 @@ it('works after the server forgot the scripts', async () => {
   await client.script('FLUSH');
   expect(await backend.add(newJob({ queue: 'flushed' }))).toMatchObject({ created: true });
 });
+
+it('rejects when a key holds something kiq did not write', async () => {
+  const limit = { key: 'taken', max: 1, windowMs: 1_000 };
+  await backend.rateLimit(limit);
+  const [key] = await client.keys(`${prefix}:*taken*`);
+  if (!key) throw new Error('no key');
+  await client.set(key, 'text');
+  await expect(backend.rateLimit(limit)).rejects.toThrow('not an integer');
+});

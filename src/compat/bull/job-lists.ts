@@ -59,13 +59,15 @@ function byBullOrder(a: JobRecord, b: JobRecord): number {
 }
 
 function bullScore(job: JobRecord): number {
+  const { startedAt = 0, opts } = job;
+  const { priority = 0 } = opts;
   switch (job.state) {
     case 'waiting':
-      return job.opts.priority ?? 0;
+      return priority;
     case 'delayed':
       return job.runAt;
     case 'active':
-      return job.startedAt ?? 0;
+      return startedAt;
     case 'completed':
     case 'failed':
       return job.finishedAt;

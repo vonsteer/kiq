@@ -1,7 +1,7 @@
 name: kiq
 services:
   postgres:
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-postgres:18}
     environment:
       POSTGRES_PASSWORD: kiq
     command: postgres -c max_connections=300
@@ -11,7 +11,7 @@ services:
       interval: 1s
       retries: 30
   redis:
-    image: redis:7
+    image: ${REDIS_IMAGE:-redis:8}
     ports: ["127.0.0.1:63799:6379"]
     healthcheck:
       test: redis-cli ping

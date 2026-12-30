@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { dynamoBackend, tableDefinition, ttlAttribute } from '../src/backends/dynamodb/index.js';
 import { jobKey } from '../src/backends/dynamodb/keys.js';
@@ -127,4 +127,47 @@ it('finishes a job that is kept forever, and stores its TTL in seconds', async (
   if (second) await backend.complete({ lease: second, result: 1 });
   const { Item } = await documents.send(new GetCommand({ TableName: table, Key: { pk: jobKey(kept) } }));
   expect(Item?.[ttlAttribute]).toBe(Math.ceil(Item?.['expiresAtMs'] / 1_000));
+});
+
+it('refuses to claim when the list of priorities is corrupt', async () => {
+  const queue = `q-${randomUUID()}`;
+  await documents.send(
+    new PutCommand({ TableName: table, Item: { pk: `priorities#${queue}`, priorities: 'nope' } }),
+  );
+  await expect(backend.claim({ queue, max: 1, leaseMs: 1_000 })).rejects.toMatchObject({
+    code: 'KIQ_CORRUPT_JOB',
+  });
+});
+
+it('leaves out a job that is deleted while it lists', async () => {
+  const queue = `q-${randomUUID()}`;
+  const job = newJob({ queue });
+  await backend.add(job);
+  const racing = new DynamoDBClient(aws);
+  racing.middlewareStack.add(
+    (next, context) => async (args) => {
+      if (context.commandName === 'GetItemCommand') await backend.remove(job);
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  const list = dynamoBackend({ client: racing, table }).list({ queue, state: 'waiting', limit: 9 });
+  await expect(list).resolves.toEqual([]);
+  racing.destroy();
+});
+
+it('retries a job through another backend than the one that claimed it', async () => {
+  const queue = `q-${randomUUID()}`;
+  const job = newJob({ queue });
+  await backend.add(job);
+  const [lease] = await claimJobs({ backend, queue, count: 1 });
+  if (!lease) throw new Error('nothing was claimed');
+  const other = dynamoBackend({ client, table });
+  expect(await other.retry({ lease, error: 'x', runAt: Date.now() })).toBe(true);
+  expect(await claimJobs({ backend, queue, count: 1 })).toMatchObject([{ job: { id: job.id } }]);
+});
+
+it('rejects when the table does not exist', async () => {
+  const lost = dynamoBackend({ client, table: 'missing' });
+  await expect(lost.add(newJob({ queue: 'q' }))).rejects.toThrow('not found');
 });

@@ -199,3 +199,10 @@ it('runs a job with attempts 0 once', async () => {
   expect(await handle.result()).toBe('ran');
   await worker.close();
 });
+
+it('refuses to read an offloaded payload without a payloadStore', async () => {
+  const backend = memoryBackend();
+  const ref = { queue: 'default', id: 'a' };
+  await backend.add({ ...ref, name: 't', data: { $kiq: 'key' }, meta: {}, opts: {}, runAt: 0, createdAt: 0 });
+  await expect(testKiq({ backend }).get(ref)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+});
