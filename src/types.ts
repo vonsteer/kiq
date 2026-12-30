@@ -54,6 +54,8 @@ export interface BackendCapabilities {
   priority: boolean;
   maxDelayMs: number;
   maxPayloadBytes: number;
+  /** Adds that run at the same time share a request. */
+  batchesAdds?: boolean;
 }
 
 export interface JobRef {
@@ -82,8 +84,8 @@ export interface Backend {
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
   rateLimit(args: { key: string; max: number; windowMs: number }): Promise<number>;
-  /** When the first waiting or delayed job may start, or `Infinity` without one. */
-  nextRunAt(args: { queue: string }): Promise<number>;
+  /** When the first waiting or delayed job may start, or `Infinity` without one. Left out if `watch` always tells. */
+  nextRunAt?(args: { queue: string }): Promise<number>;
   watch(args: { queue: string }): Watcher;
   close(): Promise<void>;
 }

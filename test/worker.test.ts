@@ -508,3 +508,17 @@ it('reports a watcher that fails to close', async () => {
   await worker.close();
   expect(events).toEqual(['error stuck']);
 });
+
+it('closes at once when a claim fails while it closes', async () => {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const backend: Backend = { ...memoryBackend(), claim: () => promise };
+  const kiq = testKiq({ backend, idleWait: { minMs: 60_000, maxMs: 60_000 } });
+  kiq.task('t', () => {});
+  const worker = kiq.worker({ concurrency: 1 });
+  const events = recordEvents(worker);
+  await worker.start();
+  const closed = worker.close();
+  reject(new Error('down'));
+  await closed;
+  expect(events).toEqual(['error down']);
+});

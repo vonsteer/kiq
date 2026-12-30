@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Difference } from './trace.js';
 
-export type Comparison = 'bullmq' | 'bull' | 'postgres' | 'dynamodb' | 'sqs';
+export type Comparison = 'bullmq' | 'bull' | 'postgres' | 'sqs';
 
 /** A way in which kiq behaves differently on purpose. */
 export interface KnownDifference {
@@ -66,15 +66,22 @@ export const knownDifferences: KnownDifference[] = [
     },
   },
   {
-    name: 'rate limit windows follow the clock',
-    comparisons: ['dynamodb', 'sqs'],
+    name: 'jobs over the rate limit go to the back of the queue',
+    comparisons: ['sqs'],
     scenarios: ['rate limit of 4 jobs per second'],
     reason:
-      'DynamoDB counts each window in an item of its own, keyed by the time the window starts. On Redis and Postgres the first job starts the window. The scenario starts 400 ms into a second, so the first window is 600 ms.',
-    explains({ path, actual }) {
-      const index = Number(/^times\.job (\d)$/.exec(path)?.[1]);
-      return index >= 4 && isAbout(actual, Math.floor(index / 4) * 1_000 - 400);
-    },
+      'A job over the limit is sent again, so jobs that waited behind it can start first. Each window is counted in a DynamoDB item keyed by the time it starts. The scenario starts 400 ms into a second, so the first window is 600 ms.',
+    explains: ({ path, expected, actual }) =>
+      path.startsWith('times.job ')
+        ? [0, 600, 1_600].some((ms) => isAbout(actual, ms))
+        : ['starts', 'events'].includes(path) && isDeepStrictEqual(sorted(expected), sorted(actual)),
+  },
+  {
+    name: 'leases last whole seconds',
+    comparisons: ['sqs'],
+    scenarios: ['stalled job of a killed worker'],
+    reason: 'SQS hides a message for whole seconds, so a lease of 1,500 ms ends after 2 s.',
+    explains: ({ path, actual }) => path === 'times.takeover' && isAbout(actual, 2_000),
   },
 ];
 
@@ -127,4 +134,8 @@ function onlyStalledMoved({ expected, actual }: Difference): boolean {
 
 function withoutStalled(events: unknown): unknown {
   return Array.isArray(events) ? events.filter((event) => !String(event).startsWith('stalled ')) : events;
+}
+
+function sorted(values: unknown): unknown {
+  return Array.isArray(values) ? values.toSorted() : values;
 }

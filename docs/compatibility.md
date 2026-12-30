@@ -45,7 +45,6 @@ These differences don't throw, so read them before you migrate.
 ### Against both
 
 - Finished jobs expire. Bull and BullMQ keep them until you remove them. kiq keeps completed jobs for 1 day and failed jobs for 7 days. With `@vonsteer/kiq/bullmq`, set `removeOnComplete: { age }` and `removeOnFail: { age }`, in seconds, to change it.
-- Workers on DynamoDB poll unless you add SQS. On Redis and Postgres, a new job wakes an idle worker at once, as in Bull and BullMQ. On DynamoDB alone, a new job on a quiet queue can start up to 5 s late. [SQS](backends.md#wake-workers-with-sqs) fixes that.
 - Stalled jobs come back when the lease ends (`lockDuration`). Bull and BullMQ need two or three rounds of `stalledInterval`.
 - A forced close gives jobs back at once. Bull and BullMQ wait for the lock to expire, and then report the job as stalled.
 - Schedules live in your code and aren't saved in the storage. Every process that adds one has to remove it: `removeRepeatable` and `removeJobScheduler` only reach the process that calls them.
@@ -60,7 +59,10 @@ These differences don't throw, so read them before you migrate.
 
 ### On some backends
 
-- On DynamoDB, rate limit windows follow the clock, so the first one can be shorter.
+- On SQS, priorities need [a queue for each level](backends.md#priorities). Without them, a job with a `priority` is refused.
+- On SQS, rate limit windows follow the clock, so the first one can be shorter. A job over the limit goes to the back of the queue.
+- On SQS, `addBulk` sends its jobs at the same time. If one of them can't be sent, the others still are.
+- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs.
 
 ## Options without effect
 

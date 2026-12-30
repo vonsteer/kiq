@@ -1,6 +1,7 @@
 import { toError } from '../../run-job.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import type { Worker } from '../../worker.js';
+import { addAll } from '../add-all.js';
 import type { Untyped } from '../untyped.js';
 import { bullBackoffDelay } from './backoff.js';
 import { emitSafely, forwardEvents } from './events.js';
@@ -75,9 +76,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       if (repeat) throw unsupported('repeat in addBulk');
       return { name: name ?? DEFAULT_JOB_NAME, data, opts: toKiqOptions(opts) };
     });
-    const added: Job<T>[] = [];
-    for (const job of checked) added.push(await this.#add(job));
-    return added;
+    return addAll({ kiq: this.kiq, jobs: checked, add: (job) => this.#add(job) });
   }
 
   /** Each call adds its concurrency to the total of the queue. The promise resolves when the queue closes. */

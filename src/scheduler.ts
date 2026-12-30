@@ -1,4 +1,5 @@
 import { CronExpressionParser } from 'cron-parser';
+import { KiqUnsupportedError } from './errors.js';
 import { DEFAULT_KEEP_COMPLETED_MS, DEFAULT_KEEP_FAILED_MS } from './retention.js';
 import { startTimer } from './timers.js';
 import type { JobOptions } from './types.js';
@@ -61,7 +62,7 @@ export function createScheduler(args: { maxDelayMs: number; onError: (error: unk
     if (slot - now > lookaheadMs) return Math.min(slot - now - lookaheadMs, MAX_WAIT_MS);
     if (slot > entry.lastSlot) {
       const handle = await entry.addSlot(slot);
-      entry.cancelPending = () => handle.cancel();
+      entry.cancelPending = () => handle.cancel().catch(ignoreUnsupported);
       entry.lastSlot = slot;
     }
     return Math.min(Math.max(slot - Date.now(), 0), MAX_WAIT_MS);
@@ -107,6 +108,12 @@ export function createScheduler(args: { maxDelayMs: number; onError: (error: unk
       await Promise.all([...entries.values()].map((entry) => entry.tick));
     },
   };
+}
+
+/** A backend that can't cancel still runs the slot that is already queued. */
+function ignoreUnsupported(error: unknown): boolean {
+  if (error instanceof KiqUnsupportedError) return false;
+  throw error;
 }
 
 function slotFinder(options: ScheduleOptions): (after: number) => number {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
+import { KiqUnsupportedError } from '../src/errors.js';
 import type { ScheduleOptions } from '../src/scheduler.js';
 import type { Backend } from '../src/types.js';
 import { advance, testKiq } from './helpers.js';
@@ -126,4 +127,21 @@ it('adds no more slots when it stops while it adds one', async () => {
   expect(add).toHaveBeenCalledTimes(1);
   await advance(10_000);
   expect(add).toHaveBeenCalledTimes(1);
+});
+
+it('unschedules on a backend that can not cancel, and passes other errors on', async () => {
+  const errors = [new KiqUnsupportedError({ option: 'cancelling a job', by: 'test' }), new Error('down')];
+  const remove = () => Promise.reject(errors.shift());
+  const backend = { ...memoryBackend(), remove };
+  const { kiq, worker } = startProcess({ backend, when: { name: 'x', every: HOUR }, ranAt: [] });
+  await advance(100);
+  expect(await kiq.unschedule('x')).toBe(true);
+  kiq.schedule(
+    kiq.task('other', async () => {}),
+    undefined,
+    { name: 'y', every: HOUR },
+  );
+  await advance(100);
+  await expect(kiq.unschedule('y')).rejects.toThrow('down');
+  await worker.close();
 });

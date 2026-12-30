@@ -1,5 +1,6 @@
 import type { JobHandle } from '../../handle.js';
 import type { Kiq } from '../../kiq.js';
+import { addAll } from '../add-all.js';
 import type { Untyped } from '../untyped.js';
 import { Job, jobFromRecord, removeJob } from './job.js';
 import {
@@ -69,9 +70,7 @@ export class Queue<
   async addBulk(jobs: BulkJob<DataType, NameType>[]): Promise<Job<DataType, ReturnType, NameType>[]> {
     const checked = jobs.map(({ name, data, opts }) => ({ name, data, opts: this.#withDefaults(opts) }));
     for (const { opts } of checked) toKiqOptions(opts);
-    const added: Job<DataType, ReturnType, NameType>[] = [];
-    for (const job of checked) added.push(await this.#send(job));
-    return added;
+    return addAll({ kiq: this.opts.kiq, jobs: checked, add: (job) => this.#send(job) });
   }
 
   getJob(jobId: string): Promise<Job<DataType, ReturnType, NameType> | undefined> {

@@ -1,31 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { CreateBucketCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { dynamoBackend, tableDefinition } from '../src/backends/dynamodb/index.js';
+import { sqsBackend } from '../src/backends/sqs/index.js';
 import { createKiq } from '../src/kiq.js';
 import { s3Payloads } from '../src/payloads/s3.js';
 import { aws } from './env.js';
+import { type AwsSetup, setUpAws } from './sqs-setup.js';
 
 const suffix = randomUUID();
-const table = `kiq-s3-${suffix}`;
 const bucket = `kiq-${suffix}`;
 const queue = `q-${suffix}`;
-const dynamo = new DynamoDBClient(aws);
 const s3 = new S3Client({ ...aws, forcePathStyle: true });
+let setup: AwsSetup;
 
 beforeAll(async () => {
-  await dynamo.send(new CreateTableCommand(tableDefinition(table)));
+  setup = await setUpAws();
+  await setup.createQueue(queue);
   await s3.send(new CreateBucketCommand({ Bucket: bucket }));
 });
-afterAll(() => {
-  dynamo.destroy();
+afterAll(async () => {
+  await setup.close();
   s3.destroy();
 });
 
-it('sends a 2 MB payload through DynamoDB and returns a 2 MB result', async () => {
+it('sends a 2 MB payload through SQS and returns a 2 MB result', async () => {
   const kiq = createKiq({
-    backend: dynamoBackend({ client: dynamo, table }),
+    backend: sqsBackend(setup.options),
     payloadStore: s3Payloads({ client: s3, bucket }),
   });
   const text = 'é'.repeat(1_000_000);

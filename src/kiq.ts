@@ -6,7 +6,16 @@ import { createPayloads, type Payloads } from './payload.js';
 import { createRegistry, type TaskRegistry } from './registry.js';
 import { createScheduler, type Schedulable, type ScheduleOptions, type Scheduler } from './scheduler.js';
 import { type Handler, type Logger, mergeOptions, type Task, type TaskOptions } from './task.js';
-import type { Backend, JobOptions, JobRecord, JobRef, JobState, NewJob, PayloadStore } from './types.js';
+import type {
+  Backend,
+  BackendCapabilities,
+  JobOptions,
+  JobRecord,
+  JobRef,
+  JobState,
+  NewJob,
+  PayloadStore,
+} from './types.js';
 import { Worker, type WorkerOptions } from './worker.js';
 
 export interface RateLimit {
@@ -24,6 +33,7 @@ export interface KiqOptions {
 }
 
 export interface Kiq {
+  readonly capabilities: BackendCapabilities;
   /** Registers a handler. The options are the defaults for every job of the task. */
   task<D = void, R = unknown>(name: string, options: TaskOptions, handler: Handler<D, R>): Task<D, R>;
   task<D = void, R = unknown>(name: string, handler: Handler<D, R>): Task<D, R>;
@@ -106,6 +116,7 @@ export function createKiq(options: KiqOptions): Kiq {
   }
 
   return {
+    capabilities: backend.capabilities,
     task,
     async add({ opts = {}, ...job }) {
       const ref = await send({ ...job, opts: mergeOptions(opts) });

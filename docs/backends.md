@@ -1,16 +1,20 @@
 # Backends
 
-|                               | Postgres                 | Redis      | DynamoDB                                |
-| ----------------------------- | ------------------------ | ---------- | --------------------------------------- |
-| New jobs reach an idle worker | At once                  | At once    | Within 5 s, or at once with SQS         |
-| Biggest payload               | 64 MB                    | 64 MB      | 350,000 bytes, data and result together |
-| Finished jobs are deleted by  | Workers, when they claim | Key expiry | DynamoDB TTL                            |
+|                                   | Postgres                 | Redis                 | SQS with DynamoDB                       | SQS alone        |
+| --------------------------------- | ------------------------ | --------------------- | --------------------------------------- | ---------------- |
+| Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together | 350,000 bytes    |
+| Priorities                        | Yes                      | Yes                   | By level                                | By level         |
+| Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                     | No               |
+| Wait for a result                 | Yes                      | Yes                   | Yes                                     | No               |
+| Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
+| `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
+| Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
 
-All of them have priorities, and delays of any length. Every backend passes the same test suite, `test/conformance.ts`.
+All of them have retries, schedules and delays of any length, and start a new job at once if a worker is idle. The same test suite, `test/conformance.ts`, runs on all of them. SQS runs it with DynamoDB.
 
-Use the database you already run. If you are on AWS and don't want to run a server, use DynamoDB, and add SQS if new jobs must start within a second.
+Use the database you already run. If you are on AWS and don't want to run a server, use SQS.
 
-A wake-up can get lost, so workers also poll: after 1 s without jobs, and then up to every 5 s. You can change this with `idleWait` in `createKiq`. Delayed jobs and retries start on time on every backend, because a worker knows when the next one is due.
+A wake-up can get lost, so workers also look for jobs after 1 s without any, and then up to every 5 s. You can change this with `idleWait` in `createKiq`. Delayed jobs and retries start on time on every backend.
 
 ## Postgres
 
@@ -36,14 +40,73 @@ All keys of a queue share one hash tag, so a queue stays on one cluster slot. Se
 
 While a worker runs, the backend opens a second connection to subscribe. Set `wakeUp: false` to turn this off. If you limit a Redis user with ACLs, give it access to the channels `<prefix>:*`.
 
-## DynamoDB
+## SQS
+
+```ts
+import { sqsBackend } from '@vonsteer/kiq/sqs';
+
+const url = 'https://sqs.us-east-1.amazonaws.com/111122223333';
+
+sqsBackend({
+  client: sqs,
+  jobsUrl: (queue) => `${url}/${queue}.fifo`,
+  delaysUrl: `${url}/kiq-delays`,
+  tracking: { client: dynamo, table: 'jobs', except: ['webhooks'] },
+});
+```
+
+SQS carries the jobs. `tracking` also keeps a row per job in DynamoDB, and `except` lists the queues that don't need one.
+
+### Choose what to track
+
+A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them.
+
+Track the queues where you need any of these, or where a `jobId` must stay unique for longer than 5 minutes. Without tracking, `unschedule` stops a schedule, but the next slot is already queued and still runs once.
+
+SQS doesn't deliver a message twice while a worker holds it. In both modes a job runs again if its worker dies or loses its lease, and the job is then reported as stalled. Set `maxStalledCount: 0` on the worker to fail such a job.
+
+### Priorities
+
+List the queues that need priorities, with the highest priority number of each level. Jobs above the last number go to one more level. Each level is a FIFO queue of its own, and level 0 is the most urgent:
+
+```ts
+sqsBackend({
+  client: sqs,
+  jobsUrl: (queue, level) => `${url}/${queue}${level ? `-${level}` : ''}.fifo`,
+  delaysUrl: `${url}/kiq-delays`,
+  priorities: { emails: [1, 10] },
+});
+```
+
+| Priority     | SQS queue       |
+| ------------ | --------------- |
+| None, 0 or 1 | `emails.fifo`   |
+| 2 to 10      | `emails-1.fifo` |
+| 11 and above | `emails-2.fifo` |
+
+- Workers take a job from a level only when the levels before it look empty. If the urgent levels never empty, the other jobs keep waiting.
+- Jobs in the same level run in about the order you add them, even if their priorities differ.
+- A priority on a queue that isn't listed throws `KiqUnsupportedError`.
+- In the Bull layer, jobs without a priority run last, as in Bull, so they go to the last level.
+- Without tracking, a `jobId` is only unique within its level.
+- Use the same `jobsUrl` and `priorities` in every process that shares a delays queue. Any worker can move a delayed job, and one without `priorities` puts it in level 0.
+- Each level costs one more open receive per process, see [costs](#costs-and-limits). Two or three levels are enough for most queues.
+- Before you remove a level or change its URL, let its SQS queue run empty.
+
+### Create the queues and the table
 
 ```ts
 import { CreateTableCommand, UpdateTimeToLiveCommand } from '@aws-sdk/client-dynamodb';
-import { tableDefinition, ttlAttribute } from '@vonsteer/kiq/dynamodb';
+import { CreateQueueCommand } from '@aws-sdk/client-sqs';
+import { jobsQueueAttributes, tableDefinition, ttlAttribute } from '@vonsteer/kiq/sqs';
 
-await client.send(new CreateTableCommand(tableDefinition('jobs')));
-await client.send(
+await sqs.send(new CreateQueueCommand({ QueueName: 'emails.fifo', Attributes: jobsQueueAttributes }));
+await sqs.send(
+  new CreateQueueCommand({ QueueName: 'kiq-delays', Attributes: { MessageRetentionPeriod: '1209600' } }),
+);
+
+await dynamo.send(new CreateTableCommand(tableDefinition('jobs')));
+await dynamo.send(
   new UpdateTimeToLiveCommand({
     TableName: 'jobs',
     TimeToLiveSpecification: { Enabled: true, AttributeName: ttlAttribute },
@@ -51,32 +114,25 @@ await client.send(
 );
 ```
 
-In production, create the same table with Terraform or CDK: `tableDefinition` returns the keys and the three indexes. Without TTL, finished jobs are hidden but never deleted.
+In production, create the same queues and table with Terraform or CDK.
 
-- Each job state of a queue is one index partition. DynamoDB allows about 1,000 writes a second per partition, so split busier traffic over several queues.
-- A claim costs one query for every priority the queue has ever used. Keep to a handful of priorities.
+- The queues from `jobsUrl` are FIFO queues, with high throughput on. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
+- `delaysUrl` is one standard queue for the delayed jobs and retries of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
+- Don't add a dead-letter queue. kiq fails a job after its last attempt, and a redrive policy would take the message away before that.
+- SQS keeps a message for 14 days at most, so a job that no worker takes for that long is lost. Long delays are safe while a worker is running, because the message is sent again every 15 minutes.
+- Without TTL, finished jobs are hidden but never deleted from the table.
 
-### Wake workers with SQS
+Several quiet kiq queues can share one FIFO queue: return the same URL for them. All processes that read it must have workers for all of its kiq queues. Give a busy queue its own, because a backlog holds up everything that shares it.
 
-```ts
-import { sqsWakeUp } from '@vonsteer/kiq/sqs';
+### Costs and limits
 
-dynamoBackend({
-  client,
-  table: 'jobs',
-  wakeUp: sqsWakeUp({
-    client: sqs,
-    queueUrl: (queue) => `https://sqs.us-east-1.amazonaws.com/111122223333/${queue}`,
-  }),
-});
-```
-
-kiq sends an SQS message for each new job. The message only tells a worker to look in the table, where the job is. Producers and workers both need `wakeUp`.
-
-- Give every kiq queue its own standard queue. FIFO queues don't work.
-- Set the message retention to 1 minute, the shortest that SQS allows. Busy workers don't read the messages, so old ones pile up and later wake workers for nothing.
-- You don't need a dead-letter queue.
-- If a message can't be sent, the job is still added, and starts at the next poll. The error goes to `onError`, or to `console.error` if you leave it out.
+- One process keeps one receive open per SQS queue, which is about 130,000 requests a month per queue and process when it is idle.
+- The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 queues.
+- `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.
+- Jobs that are sent at the same time share a request. `addBulk` of the Bull and BullMQ layers does this, and `Promise.all` over `kiq.add` does too. If one of them can't be sent, the others still are.
+- SQS leases last whole seconds, 12 hours at most from the time a worker receives the job.
+- A job over a rate limit is sent again, which costs requests. Use rate limits on slow queues.
+- Rate limit windows follow the clock, so the first one can be shorter.
 
 ## S3 payloads
 
@@ -98,11 +154,11 @@ A payload over `thresholdBytes` (200,000 if left out), or one that doesn't fit i
 
 Grant only these actions, on only these resources:
 
-| For            | Actions                                                            | Resources                            |
-| -------------- | ------------------------------------------------------------------ | ------------------------------------ |
-| DynamoDB       | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query` | The table and `table/<name>/index/*` |
-| SQS, producers | `sqs:SendMessage`                                                  | Each queue                           |
-| SQS, workers   | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`               | Each queue                           |
-| S3 payloads    | `s3:PutObject`, `s3:GetObject`                                     | `arn:aws:s3:::<bucket>/<prefix>*`    |
+| For            | Actions                                                                         | Resources                         |
+| -------------- | ------------------------------------------------------------------------------- | --------------------------------- |
+| SQS, producers | `sqs:SendMessage`                                                               | Each queue and the delays queue   |
+| SQS, workers   | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | Each queue and the delays queue   |
+| DynamoDB       | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`              | The table                         |
+| S3 payloads    | `s3:PutObject`, `s3:GetObject`                                                  | `arn:aws:s3:::<bucket>/<prefix>*` |
 
 Workers send messages too, when they retry a job or give one back. Customer-managed KMS keys need their own permissions.
