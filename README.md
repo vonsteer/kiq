@@ -1,12 +1,21 @@
-# kiq
+<div align="center">
 
-[![npm](https://img.shields.io/npm/v/%40vonsteer%2Fkiq)](https://www.npmjs.com/package/@vonsteer/kiq)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icons/logo-dark.svg">
+  <img src="docs/icons/logo-light.svg" alt="kiq" width="200">
+</picture>
+
+**A typed job queue for Node.js that runs on Postgres, Redis, Valkey or SQS**
+
+[![npm](https://img.shields.io/npm/v/%40vonsteer%2Fkiq?color=7c3aed)](https://www.npmjs.com/package/@vonsteer/kiq)
 [![CI](https://github.com/vonsteer/kiq/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vonsteer/kiq/actions/workflows/ci.yml?query=branch%3Amain)
 [![coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](vitest.config.ts)
 [![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
 [![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-A typed job queue for Node.js that runs on Postgres, Redis, Valkey or SQS.
+[Getting started](docs/getting-started.md) · [Guide](docs/tasks.md) · [Backends](docs/backends.md) · [From Bull](docs/migrating-from-bull.md) · [From BullMQ](docs/migrating-from-bullmq.md) · [API](docs/reference.md)
+
+</div>
 
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
@@ -16,10 +25,11 @@ const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
 await sendEmail.kiq({ to: 'ada@example.com' });
 ```
 
-- `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
-- You pass in your own `pg`, `ioredis`, `iovalkey` or AWS client, so kiq never reads credentials.
-- If you use Bull or BullMQ, you can [change the imports](#replace-bull-or-bullmq) and keep your processors. This works for the NestJS modules too.
-- It has retries with backoff, delays, priorities, cron schedules, rate limits, time limits and graceful shutdown.
+- 🧩 **Typed.** `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
+- 🔌 **Runs on what you have.** Change the backend and keep your tasks. You pass in your own client, so kiq never reads credentials.
+- 🔁 **Drop-in for Bull and BullMQ.** [Change the imports](#replace-bull-or-bullmq) and keep your processors, also with NestJS.
+- 🔒 **Transactions.** On Postgres, a job can commit together with your own data.
+- 📦 **Complete.** Retries, schedules, rate limits, time limits, pause and [more](#features).
 
 ## Quick start
 
@@ -33,7 +43,7 @@ import { migrations, postgresBackend } from '@vonsteer/kiq/postgres';
 import pg from 'pg';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-for (const sql of migrations()) await pool.query(sql); // once, in your migration tool
+for (const sql of migrations()) await pool.query(sql); // once
 
 const kiq = createKiq({ backend: postgresBackend({ pool }) });
 
@@ -59,6 +69,26 @@ await pool.end();
 > [!IMPORTANT]
 > A job can run more than once. A retry runs the whole handler again, and so does another worker when the first one dies. Write handlers that are safe to repeat. The same is true of Bull and BullMQ.
 
+## Features
+
+| Feature                                                          | Example                                                           |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [Retries with backoff and jitter](docs/retries.md)               | `{ attempts: 5, backoff: { type: 'exponential', delay: 1_000 } }` |
+| [Delays](docs/tasks.md#send-a-job)                               | `task.kiq(data, { delay: 60_000 })`                               |
+| [Send a job only once](docs/tasks.md#send-a-job-only-once)       | `task.kiq(data, { jobId: 'welcome:42' })`                         |
+| [Priorities](docs/tasks.md#send-a-job)                           | `task.kiq(data, { priority: 1 })`                                 |
+| [Results, cancel and run now](docs/tasks.md#follow-a-job)        | `await handle.result()`                                           |
+| [Progress that a retry can read](docs/tasks.md#save-progress)    | `await ctx.updateProgress(50)`                                    |
+| [Postgres transactions](docs/tasks.md#send-inside-a-transaction) | `backend.inTransaction(client, () => task.kiq(data))`             |
+| [Cron and interval schedules](docs/schedules.md)                 | `kiq.schedule(task, data, { name: 'daily', cron: '0 8 * * *' })`  |
+| [Rate limits](docs/workers.md#rate-limits)                       | `kiq.queue('api', { rateLimit: { max: 4, durationMs: 15_000 } })` |
+| [Time limits](docs/retries.md#time-limits)                       | `{ timeoutMs: 30_000 }`                                           |
+| [Pause a queue](docs/workers.md#pause)                           | `await kiq.pause({ queue: 'api' })`                               |
+| [Graceful shutdown](docs/workers.md#shut-down)                   | `await worker.close()`                                            |
+| [Payloads over the limit, in S3](docs/big-payloads.md)           | `s3Payloads({ client, bucket })`                                  |
+| [OpenTelemetry tracing](docs/tracing.md)                         | `createKiq({ backend, middleware: [tracing] })`                   |
+| [Tests without a database](docs/testing.md)                      | `memoryBackend()`                                                 |
+
 ## Backends
 
 | Backend                       | Setup                                                                 | New jobs reach an idle worker |
@@ -70,112 +100,6 @@ await pool.end();
 | Memory, for tests             | `memoryBackend()` from `@vonsteer/kiq`                                | At once                       |
 
 kiq doesn't create tables or SQS queues, so you can use Terraform or your own migrations. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
-
-## Usage
-
-### Delay, dedupe and cancel
-
-```ts
-const handle = await sendEmail.kiq({ to }, { delay: 60_000, jobId: 'welcome:42' });
-await handle.cancel();
-```
-
-A second send with the same `jobId` does nothing for as long as the job is kept: 1 day after it completes and 7 days after it fails, unless you set `keepCompletedMs` or `keepFailedMs`.
-
-### Send inside a transaction
-
-On Postgres, a job can commit together with your own data:
-
-```ts
-const backend = postgresBackend({ pool });
-
-await client.query('BEGIN');
-await client.query('INSERT INTO orders (id) VALUES ($1)', [id]);
-await backend.inTransaction(client, () => billOrder.kiq({ id }));
-await client.query('COMMIT');
-```
-
-If the transaction rolls back, the job never existed. [Backends](docs/backends.md#transactions) says what else runs in it.
-
-### Schedules
-
-```ts
-kiq.schedule(report, undefined, { name: 'daily-report', cron: '0 8 * * *', tz: 'America/Mexico_City' });
-```
-
-You can add the same schedule in every worker process. kiq creates one job per slot.
-
-### Rate limits
-
-```ts
-kiq.queue('partner-api', { rateLimit: { max: 4, durationMs: 15_000 } });
-```
-
-All workers of the queue share the limit.
-
-### Time limits
-
-```ts
-const callPartner = kiq.task(
-  'call-partner',
-  { queue: 'partner-api', timeoutMs: 30_000 },
-  async (url: string, ctx) => {
-    await fetch(url, { signal: ctx.signal });
-  },
-);
-```
-
-JavaScript can't kill a running promise. At `timeoutMs`, kiq aborts `ctx.signal`, counts the attempt as failed and moves on. A handler that ignores the signal keeps running, possibly next to its own retry.
-
-### Pause
-
-```ts
-await kiq.pause({ queue: 'partner-api' });
-await kiq.resume({ queue: 'partner-api' });
-```
-
-Workers in every process stop taking jobs of the queue within 5 seconds, and running jobs go on. `worker.pause()` and `worker.resume()` do the same for one worker, and `await worker.pause()` waits for its running jobs.
-
-### Fail without retries
-
-Throw `UnrecoverableError` to fail a job at once.
-
-Call `ctx.discard()` to let the current attempt finish, but without a retry if it fails.
-
-### Run failed jobs again
-
-```ts
-for (const job of await kiq.jobs({ queue: 'emails', state: 'failed' })) {
-  await kiq.handle(job).runNow();
-}
-```
-
-A failed job starts over with all its attempts. `runNow()` also starts a delayed job early. It returns `false` if the job is running, completed or gone.
-
-### Progress
-
-```ts
-const importRows = kiq.task('import-rows', async ({ file }: { file: string }, ctx) => {
-  for (const page of pages(file, { after: Number(ctx.job.progress ?? 0) })) {
-    await save(page);
-    await ctx.updateProgress(page.number);
-  }
-});
-```
-
-Progress is saved with the job, so a retry can continue where the last attempt stopped. Workers emit `progress`, and `kiq.get()` shows the last value. `ctx.updateData(data)` changes the data for the next attempt.
-
-### Big payloads
-
-```ts
-const kiq = createKiq({ backend, payloadStore: s3Payloads({ client, bucket }) });
-```
-
-Payloads and results over 200 kB go to S3. `s3Payloads` comes from `@vonsteer/kiq/s3`.
-
-### Idle workers
-
-A new job wakes an idle worker at once. Workers also look for jobs after 1 s, and then up to every 5 s, in case a wake-up gets lost. `idleWait: { minMs, maxMs }` in `createKiq` sets how often.
 
 ## Replace Bull or BullMQ
 
@@ -208,9 +132,8 @@ CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't h
 
 If you need flows or a dashboard, use BullMQ on Redis or pg-boss on Postgres.
 
-## More docs
+## More
 
-- [Tracing](docs/tracing.md) with OpenTelemetry
 - [Example](examples/webhook-delivery): a NestJS webhook sender
 - [Release notes](https://github.com/vonsteer/kiq/releases)
 
