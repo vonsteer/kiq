@@ -44,8 +44,8 @@ export async function openPostgres(): Promise<OpenBackend> {
 
 export async function openSqs(queue: string): Promise<OpenBackend> {
   const { options, createQueue, close } = await setUpAws();
-  await createQueue(queue);
-  return { backend: sqsBackend(options), close };
+  await createQueue(queue, 4);
+  return { backend: sqsBackend({ ...options, priorities: { [queue]: [0, 1, 5] } }), close };
 }
 
 export async function removeKeys(prefix: string): Promise<void> {

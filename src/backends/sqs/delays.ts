@@ -17,7 +17,7 @@ export function createDelays(args: {
   mail: Mail;
   isWanted(): boolean;
   onError(error: unknown): void;
-}): Poller {
+}): Pick<Poller, 'wake' | 'stop'> {
   const { client, url, mail, isWanted, onError } = args;
   const moving = new Set<Promise<void>>();
 

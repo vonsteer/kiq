@@ -4,7 +4,8 @@ import { createBell } from '../../bell.js';
 import { KiqUnsupportedError } from '../../errors.js';
 import type { Backend, Lease } from '../../types.js';
 import { createDelays } from './delays.js';
-import { createLane, type Delivery, type Lane } from './lane.js';
+import { createLane, type Delivery, type Lane, type Want } from './lane.js';
+import { createLevels, receiveInOrder } from './levels.js';
 import { lightMode } from './light.js';
 import { createMail } from './mail.js';
 import { type Mode, withReceives } from './mode.js';
@@ -15,8 +16,10 @@ export { tableDefinition, ttlAttribute } from './table.js';
 
 export interface SqsBackendOptions {
   client: SQSClient;
-  /** The FIFO queue of a kiq queue. Quiet kiq queues can share one. */
-  jobsUrl: (queue: string) => string;
+  /** The FIFO queue of a kiq queue. Quiet kiq queues can share one. `level` is 0 without `priorities`. */
+  jobsUrl: (queue: string, level: number) => string;
+  /** Splits a queue into levels. `[1, 10]` makes three: up to 1, up to 10, and the rest. */
+  priorities?: Record<string, readonly number[]>;
   /** One standard queue for the delayed jobs and retries of every kiq queue. */
   delaysUrl: string;
   /** Keeps a row per job in DynamoDB, for everything SQS can't tell. `except` lists queues to leave out. */
@@ -35,8 +38,10 @@ const MAX_PAYLOAD_BYTES = 350_000;
 const CLAIM_WAIT_MS = 100;
 
 /** Sends jobs through SQS, and keeps their state in DynamoDB for the queues that are tracked. */
-export function sqsBackend({ client, jobsUrl, delaysUrl, tracking }: SqsBackendOptions): Backend {
-  const mail = createMail({ client, jobsUrl, delaysUrl });
+export function sqsBackend(options: SqsBackendOptions): Backend {
+  const { client, delaysUrl, tracking } = options;
+  const levels = createLevels(options);
+  const mail = createMail({ client, jobsUrl: levels.urlOf, delaysUrl });
   const rows = tracking && createRows(tracking);
   const light = lightMode({ mail, rows });
   const tracked = rows && trackedMode({ mail, rows });
@@ -68,11 +73,12 @@ export function sqsBackend({ client, jobsUrl, delaysUrl, tracking }: SqsBackendO
     throw new KiqUnsupportedError({ option, by: 'the sqs backend without tracking' });
   }
 
-  function laneOf(queue: string): Lane {
-    const url = jobsUrl(queue);
-    const lane = lanes.get(url) ?? createLane({ client, url, bell, giveBack, onError: report });
-    lanes.set(url, lane);
-    return lane;
+  function lanesOf(queue: string): Lane[] {
+    return levels.urlsOf(queue).map((url) => {
+      const lane = lanes.get(url) ?? createLane({ client, url, bell, giveBack, onError: report });
+      lanes.set(url, lane);
+      return lane;
+    });
   }
 
   async function giveBack({ message, messageId, receipt, receives }: Delivery): Promise<void> {
@@ -82,28 +88,32 @@ export function sqsBackend({ client, jobsUrl, delaysUrl, tracking }: SqsBackendO
     await mail.delete(receipt);
   }
 
-  async function receiveWhile<T>(
-    want: { queue: string; max: number },
-    waitForJobs: () => Promise<T>,
-  ): Promise<T> {
+  async function receiveWhile<T>(want: Want, waitForJobs: () => Promise<T>): Promise<T> {
     waiting += 1;
     delays.wake();
+    const stopReceiving = receiveInOrder({ lanes: lanesOf(want.queue), want });
     try {
-      return await laneOf(want.queue).receiveWhile(want, waitForJobs);
+      return await waitForJobs();
     } finally {
+      stopReceiving();
       waiting -= 1;
     }
   }
 
-  async function takeOrWait(want: { queue: string; max: number }): Promise<Delivery[]> {
-    const lane = laneOf(want.queue);
-    const ready = lane.take(want);
+  function take({ queue, max }: Want): Delivery[] {
+    const taken: Delivery[] = [];
+    for (const lane of lanesOf(queue)) taken.push(...lane.take({ queue, max: max - taken.length }));
+    return taken;
+  }
+
+  async function takeOrWait(want: Want): Promise<Delivery[]> {
+    const ready = take(want);
     if (ready.length > 0) return ready;
     const watcher = bell.watch(want);
     const signal = new AbortController().signal;
     await receiveWhile(want, () => watcher.wait({ ...want, ms: CLAIM_WAIT_MS, signal }));
     await watcher.close();
-    return lane.take(want);
+    return take(want);
   }
 
   async function open(delivery: Delivery): Promise<Lease[]> {
@@ -143,19 +153,22 @@ export function sqsBackend({ client, jobsUrl, delaysUrl, tracking }: SqsBackendO
   return {
     name: 'sqs',
     capabilities: {
-      priority: false,
+      priority: options.priorities !== undefined,
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: MAX_PAYLOAD_BYTES,
       batchesAdds: true,
     },
 
     async add(job) {
-      if (job.opts.priority) throw new KiqUnsupportedError({ option: 'priority', by: 'the sqs backend' });
+      if (job.opts.priority && !levels.has(job.queue)) {
+        const by = `the sqs backend without priorities for queue ${job.queue}`;
+        throw new KiqUnsupportedError({ option: 'priority', by });
+      }
       return modeOf(job.queue).add(job);
     },
 
     async claim({ leaseMs, ...want }) {
-      laneOf(want.queue).useLease(leaseMs);
+      for (const lane of lanesOf(want.queue)) lane.useLease(leaseMs);
       const taken = failure ? [] : await takeOrWait(want);
       const opened = await Promise.allSettled(taken.map(open));
       const leases = opened.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));

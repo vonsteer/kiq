@@ -15,17 +15,25 @@ export interface Delivery {
   hiddenUntil: number;
 }
 
+export interface Want {
+  queue: string;
+  max: number;
+}
+
 /** Receives from one SQS queue, for every kiq queue that uses it. */
 export interface Lane {
-  take(args: { queue: string; max: number }): Delivery[];
-  /** Receives while `waiting` runs. */
-  receiveWhile<T>(want: { queue: string; max: number }, waiting: () => Promise<T>): Promise<T>;
+  take(want: Want): Delivery[];
+  /** Receives until the returned function is called. */
+  receiveFor(want: Want): () => void;
+  /** How long to wait before no answer means that the SQS queue is empty. */
+  answersWithinMs(): number;
   useLease(ms: number): void;
   stop(): Promise<void>;
 }
 
 const HELD_LIMIT = 10;
 const DEFAULT_LEASE_MS = 30_000;
+const ANSWER_MS = 200;
 
 export function createLane(args: {
   client: SQSClient;
@@ -35,7 +43,7 @@ export function createLane(args: {
   onError(error: unknown): void;
 }): Lane {
   const { client, url, bell, giveBack, onError } = args;
-  const wants = new Set<{ queue: string; max: number }>();
+  const wants = new Set<Want>();
   const held = new Set<Delivery>();
   let leaseMs = 0;
 
@@ -85,15 +93,13 @@ export function createLane(args: {
       return taken;
     },
 
-    async receiveWhile(want, waiting) {
+    receiveFor(want) {
       wants.add(want);
       poller.wake();
-      try {
-        return await waiting();
-      } finally {
-        wants.delete(want);
-      }
+      return () => void wants.delete(want);
     },
+
+    answersWithinMs: () => Math.max(ANSWER_MS - poller.openMs(), 0),
 
     useLease(ms) {
       leaseMs = Math.max(leaseMs, ms);

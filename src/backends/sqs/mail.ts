@@ -29,7 +29,7 @@ type Batcher<Entry> = (entry: Entry, bytes?: number) => Promise<void>;
 
 export function createMail(args: {
   client: SQSClient;
-  jobsUrl: (queue: string) => string;
+  jobsUrl: (job: { queue: string; priority: number }) => string;
   delaysUrl: string;
 }): Mail {
   const { client, jobsUrl, delaysUrl } = args;
@@ -56,7 +56,7 @@ export function createMail(args: {
         const DelaySeconds = Math.min(Math.floor(waitMs / 1_000), MAX_DELAY_SECONDS);
         return senderFor(delaysUrl)({ MessageBody, DelaySeconds }, bytes);
       }
-      return senderFor(jobsUrl(message.queue))(
+      return senderFor(jobsUrl(message))(
         { MessageBody, MessageGroupId: hashOf(message), MessageDeduplicationId: message.dedupeKey },
         bytes,
       );

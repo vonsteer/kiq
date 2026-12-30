@@ -1,5 +1,5 @@
 import type { Mail } from './mail.js';
-import { hashOf } from './message.js';
+import { addressOf, hashOf } from './message.js';
 import { type Mode, withReceives } from './mode.js';
 import type { Rows } from './rows.js';
 
@@ -7,9 +7,9 @@ import type { Rows } from './rows.js';
 export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }): Mode {
   return {
     async add(job) {
-      const { queue, id, runAt } = job;
+      const { id, runAt } = job;
       await mail.send({
-        ...{ kind: 'light', queue, id, runAt, dedupeKey: hashOf(job) },
+        ...{ ...addressOf(job), kind: 'light', runAt, dedupeKey: hashOf(job) },
         job: { ...job, attemptsMade: 0, stalledCount: 0, state: 'waiting' },
       });
       return { id, created: true };
@@ -26,12 +26,11 @@ export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }
     },
 
     async requeue({ lease: { job }, dedupeKey, retry }) {
-      const { queue, id } = job;
       const runAt = retry?.runAt ?? job.runAt;
       const next = retry
         ? { ...job, runAt, lastError: retry.error }
         : { ...job, attemptsMade: job.attemptsMade - 1 };
-      await mail.send({ kind: 'light', queue, id, runAt, dedupeKey, job: next });
+      await mail.send({ ...addressOf(job), kind: 'light', runAt, dedupeKey, job: next });
       return true;
     },
 

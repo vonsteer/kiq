@@ -66,16 +66,6 @@ export const knownDifferences: KnownDifference[] = [
     },
   },
   {
-    name: 'no priorities on SQS',
-    comparisons: ['sqs'],
-    scenarios: ['priority order'],
-    reason: 'An SQS queue gives messages out in its own order, so kiq refuses a job with a priority.',
-    explains: ({ path, expected, actual }) =>
-      path === 'refused'
-        ? actual === 'priority is not supported by the sqs backend'
-        : expected !== undefined && actual === undefined,
-  },
-  {
     name: 'jobs over the rate limit go to the back of the queue',
     comparisons: ['sqs'],
     scenarios: ['rate limit of 4 jobs per second'],

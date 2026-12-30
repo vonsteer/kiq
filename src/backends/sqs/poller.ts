@@ -4,6 +4,8 @@ import { sleep } from '../../timers.js';
 export interface Poller {
   /** Starts to receive, unless it already does. It stops by itself when nothing is wanted. */
   wake(): void;
+  /** How long the open receive has waited for messages. */
+  openMs(): number;
   stop(): Promise<void>;
 }
 
@@ -22,6 +24,7 @@ export function createPoller(args: {
   onError(error: unknown): void;
 }): Poller {
   const { client, url, room, visibilityMs, onMessages, onError } = args;
+  let openedAt = 0;
   let polling: { done: Promise<void>; abort: AbortController } | undefined;
 
   async function receive(signal: AbortSignal): Promise<void> {
@@ -33,6 +36,7 @@ export function createPoller(args: {
       VisibilityTimeout: Math.ceil(hiddenMs / 1_000),
       MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp'],
     });
+    openedAt = Date.now();
     const { Messages = [] } = await client.send(command, { abortSignal: signal });
     onMessages({ messages: Messages, hiddenUntil: Date.now() + hiddenMs });
   }
@@ -54,6 +58,8 @@ export function createPoller(args: {
       polling = { abort, done: Promise.resolve() };
       polling.done = poll(abort.signal);
     },
+
+    openMs: () => (polling ? Date.now() - openedAt : 0),
 
     async stop() {
       if (!polling) return;

@@ -3,6 +3,7 @@ import { sleep } from '../../timers.js';
 import type { Lease } from '../../types.js';
 import type { Delivery } from './lane.js';
 import type { Mail } from './mail.js';
+import { addressOf } from './message.js';
 import type { Mode } from './mode.js';
 import type { RowClaim, Rows } from './rows.js';
 
@@ -31,11 +32,11 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
 
   return {
     async add(job) {
-      const { queue, id, runAt } = job;
+      const { id, runAt } = job;
       if (job.opts.jobId !== undefined && (await rows.get(job))) return { id, created: false };
       const version = randomUUID();
       const sentAt = Date.now();
-      await mail.send({ kind: 'tracked', queue, id, runAt, dedupeKey: version, version });
+      await mail.send({ ...addressOf(job), kind: 'tracked', runAt, dedupeKey: version, version });
       if (Date.now() - sentAt > ADD_TIMEOUT_MS) throw new Error(`job ${id} took too long to send`);
       return { id, created: await rows.add({ job, version }) };
     },
@@ -54,10 +55,9 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
     },
 
     async requeue({ lease, dedupeKey, retry }) {
-      const { queue, id, runAt } = lease.job;
       const version = randomUUID();
-      const next = { kind: 'tracked', queue, id, dedupeKey, version } as const;
-      await mail.send({ ...next, runAt: retry?.runAt ?? runAt });
+      const next = { ...addressOf(lease.job), kind: 'tracked', dedupeKey, version } as const;
+      await mail.send({ ...next, runAt: retry?.runAt ?? lease.job.runAt });
       return rows.requeue({ lease, version, retry });
     },
 

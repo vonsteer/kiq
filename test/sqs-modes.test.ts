@@ -32,8 +32,8 @@ function open(options: Partial<SqsBackendOptions> = {}): Backend {
 }
 
 function openLight(options: Partial<SqsBackendOptions> = {}): Backend {
-  const { client, jobsUrl, delaysUrl } = { ...setup.options, ...options };
-  const backend = sqsBackend({ client, jobsUrl, delaysUrl });
+  const { tracking: _, ...light } = { ...setup.options, ...options };
+  const backend = sqsBackend(light);
   opened.push(backend);
   return backend;
 }
@@ -94,7 +94,7 @@ function dynamoFailingOn(breaks: Breaks): DynamoDBClient {
   return client;
 }
 
-const jobsIn = (queue: string): Promise<number> => setup.messagesIn(setup.options.jobsUrl(queue));
+const jobsIn = (queue: string): Promise<number> => setup.messagesIn(setup.options.jobsUrl(queue, 0));
 
 describe('a light queue', () => {
   it('runs, retries and finishes a job without DynamoDB', async () => {
@@ -231,7 +231,7 @@ describe('a light queue', () => {
 
 describe('a shared SQS queue', () => {
   const shared = `shared-${randomUUID()}`;
-  const jobsUrl = (): string => setup.options.jobsUrl(shared);
+  const jobsUrl = (): string => setup.options.jobsUrl(shared, 0);
 
   it('gives each kiq queue its own jobs, and gives back the ones nobody here wants', async () => {
     await setup.createQueue(shared);
@@ -388,10 +388,18 @@ describe('a tracked queue', () => {
     const job = newJob({ queue });
     await backend.add(job);
     const lease = await claimOne({ backend, queue });
-    const old = { kind: 'tracked', queue, id: job.id, runAt: 0, dedupeKey: 'old', version: 'old' };
+    const old = {
+      kind: 'tracked',
+      queue,
+      id: job.id,
+      runAt: 0,
+      priority: 0,
+      dedupeKey: 'old',
+      version: 'old',
+    };
     await setup.sqs.send(
       new SendMessageCommand({
-        ...{ QueueUrl: setup.options.jobsUrl(queue), MessageBody: JSON.stringify(old) },
+        ...{ QueueUrl: setup.options.jobsUrl(queue, 0), MessageBody: JSON.stringify(old) },
         ...{ MessageGroupId: 'old', MessageDeduplicationId: 'old' },
       }),
     );
@@ -444,7 +452,7 @@ describe('errors and delays', () => {
     const send = (MessageBody: string) =>
       setup.sqs.send(
         new SendMessageCommand({
-          ...{ QueueUrl: setup.options.jobsUrl(queue), MessageBody },
+          ...{ QueueUrl: setup.options.jobsUrl(queue, 0), MessageBody },
           ...{ MessageGroupId: randomUUID(), MessageDeduplicationId: randomUUID() },
         }),
       );
@@ -454,7 +462,7 @@ describe('errors and delays', () => {
 
     const other = await makeQueue();
     const both = { [queue]: other };
-    const jobsUrl = (name: string): string => setup.options.jobsUrl(both[name] ?? name);
+    const jobsUrl = (name: string): string => setup.options.jobsUrl(both[name] ?? name, 0);
     await openLight({ jobsUrl }).add(newJob({ queue }));
     await expect(claim(open({ jobsUrl }))).rejects.toThrow('is tracked here');
     await open({ jobsUrl }).add(newJob({ queue }));
@@ -486,7 +494,7 @@ describe('errors and delays', () => {
       new SendMessageCommand({
         QueueUrl: delaysUrl,
         MessageBody: JSON.stringify({
-          ...{ kind: 'light', queue, id: early.id, runAt: early.runAt, dedupeKey: 'x' },
+          ...{ kind: 'light', queue, id: early.id, runAt: early.runAt, priority: 0, dedupeKey: 'x' },
           job: { ...early, attemptsMade: 0, stalledCount: 0 },
         }),
       }),
@@ -538,4 +546,53 @@ it.each([
   await queue.close();
   expect(count('SendMessageBatchCommand')).toBe(1);
   expect(await jobsIn(name)).toBe(3);
+});
+
+describe('priorities', () => {
+  async function openLevels(openBackend: typeof open): Promise<{ backend: Backend; queue: string }> {
+    const queue = `q-${randomUUID()}`;
+    await setup.createQueue(queue, 3);
+    const { delaysUrl } = (await setUpAws()).options;
+    return { backend: openBackend({ delaysUrl, priorities: { [queue]: [1, 10] } }), queue };
+  }
+
+  describe.each([
+    ['tracked', open],
+    ['light', openLight],
+  ])('of %s jobs', (_, openBackend) => {
+    it('empty the urgent levels first', async () => {
+      const { backend, queue } = await openLevels(openBackend);
+      for (const priority of [11, 10, 2, 1, 0]) {
+        await backend.add(newJob({ queue, id: `p${priority}`, opts: { priority } }));
+      }
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) ids.push((await claimOne({ backend, queue })).job.id);
+      expect(ids).toEqual(['p1', 'p0', 'p10', 'p2', 'p11']);
+    });
+
+    it('stay the same after a delay and a retry', async () => {
+      const { backend, queue } = await openLevels(openBackend);
+      const inLastLevel = (): Promise<number> => setup.messagesIn(setup.options.jobsUrl(queue, 2));
+      await backend.add(newJob({ queue, opts: { priority: 11, delay: 300, attempts: 2 } }));
+      const lease = await claimOne({ backend, queue });
+      expect(await inLastLevel()).toBe(1);
+      await backend.retry({ lease, error: 'x', runAt: Date.now() });
+      expect((await claimOne({ backend, queue })).job.attemptsMade).toBe(2);
+      expect(await inLastLevel()).toBe(1);
+    });
+  });
+
+  it('are refused on a queue without levels', async () => {
+    const { backend } = await openLevels(open);
+    const queue = await makeQueue();
+    await expect(backend.add(newJob({ queue, opts: { priority: 1 } }))).rejects.toThrow(
+      `without priorities for queue ${queue}`,
+    );
+    expect(await backend.add(newJob({ queue }))).toMatchObject({ created: true });
+  });
+
+  it('need a URL for each level', () => {
+    const jobsUrl = (queue: string): string => queue;
+    expect(() => openLight({ jobsUrl, priorities: { mail: [1] } })).toThrow('for each priority level');
+  });
 });

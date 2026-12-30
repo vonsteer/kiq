@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto';
 import { decodeJob, parseJson, readNumber, readObject, readString } from '../../codec.js';
-import type { JobRecord, JobRef } from '../../types.js';
+import type { JobRecord, JobRef, NewJob } from '../../types.js';
 
 /** What SQS carries: the whole job, or only the version of its row if the queue is tracked. */
 export type Message = JobRef & {
   runAt: number;
+  priority: number;
   /** SQS drops a second message with the same key for 5 minutes. */
   dedupeKey: string;
 } & ({ kind: 'light'; job: JobRecord } | { kind: 'tracked'; version: string });
+
+export function addressOf({ queue, id, opts }: NewJob): Pick<Message, 'queue' | 'id' | 'priority'> {
+  return { queue, id, priority: opts.priority ?? 0 };
+}
 
 export function encodeMessage(message: Message): string {
   if (message.kind === 'tracked') return JSON.stringify(message);
@@ -25,6 +30,7 @@ export function decodeMessage(body: unknown): Message {
     queue: readString(fields, 'queue'),
     id: readString(fields, 'id'),
     runAt: readNumber(fields, 'runAt'),
+    priority: readNumber(fields, 'priority'),
     dedupeKey: readString(fields, 'dedupeKey'),
   };
   if (fields['kind'] === 'tracked') {

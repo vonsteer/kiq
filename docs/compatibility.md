@@ -59,7 +59,7 @@ These differences don't throw, so read them before you migrate.
 
 ### On some backends
 
-- SQS has no priorities. A job with a `priority` is refused.
+- On SQS, priorities need [a queue for each level](backends.md#priorities). Without them, a job with a `priority` is refused.
 - On SQS, rate limit windows follow the clock, so the first one can be shorter. A job over the limit goes to the back of the queue.
 - On SQS, `addBulk` sends its jobs at the same time. If one of them can't be sent, the others still are.
 - SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs.

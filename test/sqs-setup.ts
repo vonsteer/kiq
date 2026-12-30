@@ -5,13 +5,14 @@ import { jobsQueueAttributes, type SqsBackendOptions, tableDefinition } from '@v
 import { aws } from './env.ts';
 
 export interface AwsSetup {
-  options: Required<SqsBackendOptions>;
+  options: SqsBackendOptions & Required<Pick<SqsBackendOptions, 'tracking'>>;
   sqs: SQSClient;
   dynamo: DynamoDBClient;
   table: string;
   /** Creates the table and the delays queue. */
   create(): Promise<void>;
-  createQueue(queue: string): Promise<void>;
+  /** Creates a FIFO queue for each priority level. */
+  createQueue(queue: string, levels?: number): Promise<void>;
   /** Messages in the SQS queue, also the ones that are hidden or delayed. */
   messagesIn(url: string): Promise<number>;
   close(): Promise<void>;
@@ -24,7 +25,7 @@ export function connectAws(name: string): AwsSetup {
   const urlOf = (queue: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${queue}`;
   const table = `kiq-${name}`;
   const delays = `kiq-delays-${name}`;
-  const jobsUrl = (queue: string): string => urlOf(`${queue}.fifo`);
+  const jobsUrl = (queue: string, level = 0): string => urlOf(`${nameOf(queue, level)}.fifo`);
   return {
     options: { client: sqs, jobsUrl, delaysUrl: urlOf(delays), tracking: { client: dynamo, table } },
     ...{ sqs, dynamo, table },
@@ -32,8 +33,11 @@ export function connectAws(name: string): AwsSetup {
       await dynamo.send(new CreateTableCommand(tableDefinition(table)));
       await sqs.send(new CreateQueueCommand({ QueueName: delays }));
     },
-    async createQueue(queue) {
-      await sqs.send(new CreateQueueCommand({ QueueName: `${queue}.fifo`, Attributes: jobsQueueAttributes }));
+    async createQueue(queue, levels = 1) {
+      for (let level = 0; level < levels; level++) {
+        const QueueName = `${nameOf(queue, level)}.fifo`;
+        await sqs.send(new CreateQueueCommand({ QueueName, Attributes: jobsQueueAttributes }));
+      }
     },
     async messagesIn(url) {
       const command = new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['All'] });
@@ -50,6 +54,10 @@ export function connectAws(name: string): AwsSetup {
       dynamo.destroy();
     },
   };
+}
+
+function nameOf(queue: string, level: number): string {
+  return level === 0 ? queue : `${queue}-${level}`;
 }
 
 export async function setUpAws(): Promise<AwsSetup> {

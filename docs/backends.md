@@ -3,7 +3,7 @@
 |                                   | Postgres                 | Redis                 | SQS with DynamoDB                       | SQS alone        |
 | --------------------------------- | ------------------------ | --------------------- | --------------------------------------- | ---------------- |
 | Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together | 350,000 bytes    |
-| Priorities                        | Yes                      | Yes                   | No                                      | No               |
+| Priorities                        | Yes                      | Yes                   | By level                                | By level         |
 | Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                     | No               |
 | Wait for a result                 | Yes                      | Yes                   | Yes                                     | No               |
 | Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
@@ -64,6 +64,34 @@ A queue without tracking costs less, because it makes no DynamoDB requests for a
 Track the queues where you need any of these, or where a `jobId` must stay unique for longer than 5 minutes. Without tracking, `unschedule` stops a schedule, but the next slot is already queued and still runs once.
 
 SQS doesn't deliver a message twice while a worker holds it. In both modes a job runs again if its worker dies or loses its lease, and the job is then reported as stalled. Set `maxStalledCount: 0` on the worker to fail such a job.
+
+### Priorities
+
+List the queues that need priorities, with the highest priority number of each level. Jobs above the last number go to one more level. Each level is a FIFO queue of its own, and level 0 is the most urgent:
+
+```ts
+sqsBackend({
+  client: sqs,
+  jobsUrl: (queue, level) => `${url}/${queue}${level ? `-${level}` : ''}.fifo`,
+  delaysUrl: `${url}/kiq-delays`,
+  priorities: { emails: [1, 10] },
+});
+```
+
+| Priority     | SQS queue       |
+| ------------ | --------------- |
+| None, 0 or 1 | `emails.fifo`   |
+| 2 to 10      | `emails-1.fifo` |
+| 11 and above | `emails-2.fifo` |
+
+- Workers take a job from a level only when the levels before it look empty. If the urgent levels never empty, the other jobs keep waiting.
+- Jobs in the same level run in about the order you add them, even if their priorities differ.
+- A priority on a queue that isn't listed throws `KiqUnsupportedError`.
+- In the Bull layer, jobs without a priority run last, as in Bull, so they go to the last level.
+- Without tracking, a `jobId` is only unique within its level.
+- Use the same `jobsUrl` and `priorities` in every process that shares a delays queue. Any worker can move a delayed job, and one without `priorities` puts it in level 0.
+- Each level costs one more open receive per process, see [costs](#costs-and-limits). Two or three levels are enough for most queues.
+- Before you remove a level or change its URL, let its SQS queue run empty.
 
 ### Create the queues and the table
 
