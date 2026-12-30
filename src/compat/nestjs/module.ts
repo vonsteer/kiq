@@ -23,8 +23,9 @@ interface ClosableQueue {
   close(): Promise<void>;
 }
 
+/** Not the token of `@nestjs/bull`, so both can run in one app. */
 export function getQueueToken(name?: string): string {
-  return `BullQueue_${name || 'default'}`;
+  return `KiqQueue_${name || 'default'}`;
 }
 
 export function getSharedConfigToken(configKey?: string): string {

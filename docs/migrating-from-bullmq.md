@@ -54,6 +54,8 @@ BullModule.registerQueue({ name: 'emails' });
 
 `forRootAsync` and `registerQueueAsync` take `useFactory`, `inject` and `imports`, not `useClass` or `useExisting`.
 
+`getQueueToken` returns a different token than the one of `@nestjs/bullmq`, so import it from kiq too, also in tests.
+
 ## 5. Run both, one queue at a time
 
 1. Start kiq workers for the queue next to the old ones.
