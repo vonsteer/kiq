@@ -10,6 +10,7 @@ import { forcedClose } from './forced-close.js';
 import { gracefulClose } from './graceful-close.js';
 import { mixedStates } from './mixed-states.js';
 import { priority } from './priority.js';
+import { progress } from './progress.js';
 import { rateLimit } from './rate-limit.js';
 import { removeOnComplete } from './remove-on-complete.js';
 import { removeWaiting } from './remove-waiting.js';
@@ -26,6 +27,7 @@ export const scenarios: Scenario[] = [
   fixedBackoff,
   exponentialBackoff,
   finalFailure,
+  progress,
   unrecoverable,
   concurrency,
   rateLimit,

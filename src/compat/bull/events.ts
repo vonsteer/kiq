@@ -37,6 +37,9 @@ export function forwardEvents<T>(args: {
     markCompleted(job, result);
     emitSafely(queue, () => queue.emit('completed', job, result, 'active'));
   });
+  worker.on('progress', (record, progress) => {
+    emitSafely(queue, () => queue.emit('progress', toJob(record), progress));
+  });
   worker.on('stalled', (record) => {
     if (record.stalledCount > maxStalledCount) return;
     emitSafely(queue, () => queue.emit('stalled', toJob(record)));

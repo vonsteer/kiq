@@ -9,7 +9,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { readObject, skipCorrupt } from '../../codec.js';
-import type { Backend, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
+import type { Backend, JobChange, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
 import { decodeItem, failedItem, finishedFields, isExpired, jobKey, newItem, shorten } from './item.js';
 import type { Retry } from './mode.js';
 import { takeRateLimit } from './rate-limit.js';
@@ -23,6 +23,7 @@ export interface Rows extends Pick<Backend, 'get' | 'list' | 'counts' | 'remove'
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
   requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
+  update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   addFailed(args: { job: JobRecord; error: string }): Promise<void>;
@@ -155,6 +156,13 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
         ...change,
       });
       return requeued !== undefined;
+    },
+
+    async update({ lease, change }) {
+      const set = Object.fromEntries(
+        Object.entries(change).map(([name, value]) => [name, JSON.stringify(value)]),
+      );
+      return (await apply({ key: jobKey(lease.job), expected: { token: lease.token }, set })) !== undefined;
     },
 
     complete: ({ lease, result }) => finish(lease, { state: 'completed', result: JSON.stringify(result) }),

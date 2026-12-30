@@ -684,17 +684,14 @@ describe('Worker', () => {
     expect(() => startWorker(async () => 1, { maxStalledCount: -1 })).toThrow('maxStalledCount must be');
   });
 
-  it.each(['progress', 'drained', 'paused', 'resumed', 'lockRenewalFailed'])(
-    'refuses listeners for %s',
-    (event) => {
-      const worker = startWorker(async () => 1);
-      for (const method of ['on', 'once', 'addListener', 'prependListener'] as const) {
-        expect(() => Reflect.apply(worker[method], worker, [event, () => {}])).toThrow(
-          unsupported(`the ${event} event`),
-        );
-      }
-    },
-  );
+  it.each(['drained', 'paused', 'resumed', 'lockRenewalFailed'])('refuses listeners for %s', (event) => {
+    const worker = startWorker(async () => 1);
+    for (const method of ['on', 'once', 'addListener', 'prependListener'] as const) {
+      expect(() => Reflect.apply(worker[method], worker, [event, () => {}])).toThrow(
+        unsupported(`the ${event} event`),
+      );
+    }
+  });
 });
 
 describe('methods that kiq does not have', () => {
@@ -743,7 +740,6 @@ describe('methods that kiq does not have', () => {
     expect(() => worker.pause()).toThrow(unsupported('pause'));
     expect(() => worker.rateLimit(1)).toThrow(unsupported('rateLimit'));
     expect(() => Worker.RateLimitError()).toThrow(unsupported('RateLimitError'));
-    expect(() => job.updateProgress(1)).toThrow(unsupported('updateProgress'));
     expect(() => job.waitUntilFinished()).toThrow(unsupported('waitUntilFinished'));
     expect(() => job.addJob()).toThrow(unsupported('addJob'));
     expect(() => Job.create()).toThrow(unsupported('create'));
@@ -786,4 +782,39 @@ it('does not run after it was closed', async () => {
   await worker.close();
   await worker.run();
   expect(worker.isRunning()).toBe(false);
+});
+
+it('keeps the progress and new data of a job for its next attempt', async () => {
+  const kiq = testKiq();
+  const queue = new Queue('q', { kiq });
+  const seen: unknown[] = [];
+  const events: unknown[] = [];
+  const worker = new Worker(
+    'q',
+    async (job) => {
+      seen.push([job.data, job.progress]);
+      await job.updateData({ page: job.data.page + 1 });
+      await job.updateProgress(50);
+      seen.push([job.data, job.progress]);
+      if (job.attemptsMade === 0) throw new Error('boom');
+    },
+    { kiq },
+  );
+  worker.on('progress', (job, progress) => events.push([job.id, progress]));
+  const added = await queue.add('a', { page: 1 }, { attempts: 2 });
+  await advance(1_000);
+  expect(seen).toEqual([
+    [{ page: 1 }, 0],
+    [{ page: 2 }, 50],
+    [{ page: 2 }, 50],
+    [{ page: 3 }, 50],
+  ]);
+  expect(events).toEqual([
+    [added.id, 50],
+    [added.id, 50],
+  ]);
+  expect(await queue.getJob(added.id)).toMatchObject({ data: { page: 3 }, progress: 50 });
+  const option = 'updateProgress outside the processor of the job';
+  await expect(added.updateProgress(1)).rejects.toEqual(unsupported(option));
+  await worker.close();
 });

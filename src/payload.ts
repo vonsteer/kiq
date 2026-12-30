@@ -43,15 +43,16 @@ export function createPayloads(args: { backend: Backend; store?: PayloadStore })
     },
 
     async loadRecord(job) {
-      const data = await load(job.data);
-      if (job.state !== 'completed') return { ...job, data };
-      return { ...job, data, result: await load(job.result) };
+      const loaded = { ...job, data: await load(job.data) };
+      if (job.progress !== undefined) loaded.progress = await load(job.progress);
+      if (loaded.state === 'completed') loaded.result = await load(loaded.result);
+      return loaded;
     },
   };
 }
 
 export function jsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value));
+  return Buffer.byteLength(JSON.stringify(value) ?? '');
 }
 
 function isPointer(value: unknown): value is Pointer {

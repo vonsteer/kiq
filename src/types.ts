@@ -34,7 +34,12 @@ export interface JobProgress {
   attemptsMade: number;
   stalledCount: number;
   startedAt?: number;
+  /** What the handler last passed to `ctx.updateProgress`. It survives retries. */
+  progress?: unknown;
 }
+
+/** What a handler can change about the job it runs. */
+export type JobChange = { data: unknown } | { progress: unknown };
 
 export type JobStatus<R = unknown> =
   | { state: 'waiting' | 'delayed' | 'active'; lastError?: string }
@@ -75,6 +80,7 @@ export interface Backend {
   add(job: NewJob): Promise<AddResult>;
   claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]>;
   extend(args: { lease: Lease; leaseMs: number }): Promise<boolean>;
+  update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   retry(args: { lease: Lease; error: string; runAt: number }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;

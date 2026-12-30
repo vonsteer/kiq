@@ -28,6 +28,8 @@ for (const sql of migrations()) await pool.query(sql);
 
 It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 15, 18 and 19.
 
+Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second one.
+
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 
 ## Redis
@@ -62,6 +64,8 @@ SQS carries the jobs. `tracking` also keeps a row per job in DynamoDB, and `exce
 A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them.
 
 Track the queues where you need any of these, or where a `jobId` must stay unique for longer than 5 minutes. Without tracking, `unschedule` stops a schedule, but the next slot is already queued and still runs once.
+
+Without tracking, progress and changed data are kept in the memory of the worker and go into the message of the next attempt. They are lost if the worker dies.
 
 SQS doesn't deliver a message twice while a worker holds it. In both modes a job runs again if its worker dies or loses its lease, and the job is then reported as stalled. Set `maxStalledCount: 0` on the worker to fail such a job.
 

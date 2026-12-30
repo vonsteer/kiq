@@ -1,6 +1,8 @@
 import { backoffDelay } from '../../backoff.js';
 import { trustTaskType } from '../../codec.js';
+import type { Ctx } from '../../task.js';
 import type { JobRecord, JobRef } from '../../types.js';
+import { contextOf } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { fromKiqOptions, type JobsOptions } from './job-options.js';
 import { type JobState, toBullState } from './job-state.js';
@@ -27,6 +29,7 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
   attemptsStarted = 0;
   attemptsMade = 0;
   stalledCounter = 0;
+  progress: Untyped = 0;
   returnvalue: ReturnType = trustTaskType<ReturnType>(null);
   failedReason?: string;
   processedOn?: number;
@@ -57,6 +60,20 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
 
   toJSON(): object {
     return { ...this };
+  }
+
+  /** Replaces the data of the job. Only its processor can. */
+  async updateData(data: DataType): Promise<void> {
+    const context = this.#context('updateData');
+    this.data = data;
+    await context.updateData(data);
+  }
+
+  /** Stores the progress for the next attempts, and emits `progress`. Only the processor of the job can. */
+  async updateProgress(progress: unknown): Promise<void> {
+    const context = this.#context('updateProgress');
+    this.progress = progress;
+    await context.updateProgress(progress);
   }
 
   /** Throws if the job is running. */
@@ -93,6 +110,12 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
   async isWaitingChildren(): Promise<boolean> {
     return (await this.getState()) === 'waiting-children';
   }
+
+  #context(method: string): Ctx {
+    const context = contextOf(this);
+    if (!context) throw unsupported(`${method} outside the processor of the job`);
+    return context;
+  }
 }
 
 export function jobFromRecord<D, R, N extends string>(source: JobSource, record: JobRecord): Job<D, R, N> {
@@ -107,6 +130,7 @@ export function jobFromRecord<D, R, N extends string>(source: JobSource, record:
   job.attemptsMade = finishedAttempts(record);
   job.stalledCounter = record.stalledCount;
   job.delay = currentDelay(record);
+  if (record.progress !== undefined) job.progress = record.progress;
   if (record.startedAt !== undefined) job.processedOn = record.startedAt;
   if ('finishedAt' in record) job.finishedOn = record.finishedAt;
   if (record.state === 'completed') job.returnvalue = trustTaskType<R>(record.result);

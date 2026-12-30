@@ -5,6 +5,7 @@ import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../.
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
 import addSql from './add.sql';
+import addProgressSql from './add-progress.sql';
 import claimSql from './claim.sql';
 import countsSql from './counts.sql';
 import createTablesSql from './create-tables.sql';
@@ -17,6 +18,7 @@ import rateLimitSql from './rate-limit.sql';
 import releaseSql from './release.sql';
 import removeSql from './remove.sql';
 import retrySql from './retry.sql';
+import updateSql from './update.sql';
 import { postgresWakeUp } from './wake-up.js';
 
 export interface PostgresBackendOptions {
@@ -42,7 +44,7 @@ const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 
 /** The SQL that creates the tables, one string per migration, to run with your own migration tool. */
 export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
-  return [createTablesSql].map(schemaWriter(schema));
+  return [createTablesSql, addProgressSql].map(schemaWriter(schema));
 }
 
 /** Keeps jobs in Postgres. Run `migrations()` first. */
@@ -72,6 +74,7 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
     release: statement(releaseSql),
     remove: statement(removeSql),
     retry: statement(retrySql),
+    update: statement(updateSql),
   };
 
   async function finish({ job, token }: HeldJob, { state, result, error }: Finish): Promise<boolean> {
@@ -138,6 +141,13 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
 
     async extend({ lease: { job, token }, leaseMs }) {
       const { changed } = await run.extend([job.queue, job.id, token, Date.now() + leaseMs]);
+      return changed;
+    },
+
+    async update({ lease: { job, token }, change }) {
+      const { data, progress } = { data: undefined, progress: undefined, ...change };
+      const values = [data, progress].map((value) => JSON.stringify(value));
+      const { changed } = await run.update([job.queue, job.id, token, ...values]);
       return changed;
     },
 

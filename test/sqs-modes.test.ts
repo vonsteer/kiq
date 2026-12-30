@@ -97,6 +97,23 @@ function dynamoFailingOn(breaks: Breaks): DynamoDBClient {
 const jobsIn = (queue: string): Promise<number> => setup.messagesIn(setup.options.jobsUrl(queue, 0));
 
 describe('a light queue', () => {
+  it('takes changes along to the next attempt and to the row of a failed job', async () => {
+    const queue = await makeQueue();
+    const backend = open({ tracking: { ...setup.options.tracking, except: [queue] } });
+    await backend.add(newJob({ queue, data: 'old' }));
+    const changed = { data: { page: 2 }, progress: [1, 'é'] };
+    const first = await claimOne({ backend, queue });
+    expect(await backend.update({ lease: first, change: { data: changed.data } })).toBe(true);
+    Object.assign(first.job, changed);
+    await backend.retry({ lease: first, error: 'boom', runAt: Date.now() });
+    expect(await backend.update({ lease: first, change: { progress: 'late' } })).toBe(false);
+
+    const second = await claimOne({ backend, queue });
+    expect(second.job).toMatchObject({ ...changed, attemptsMade: 2 });
+    await backend.fail({ lease: second, error: 'boom' });
+    expect(await backend.list({ queue, state: 'failed', limit: 1 })).toMatchObject([changed]);
+  });
+
   it('runs, retries and finishes a job without DynamoDB', async () => {
     const queue = await makeQueue();
     const backend = openLight();

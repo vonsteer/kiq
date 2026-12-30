@@ -70,6 +70,7 @@ export const OnQueueActive: ListenerDecorator = listenerDecorator('active');
 export const OnQueueCompleted: ListenerDecorator = listenerDecorator('completed');
 export const OnQueueFailed: ListenerDecorator = listenerDecorator('failed');
 export const OnQueueStalled: ListenerDecorator = listenerDecorator('stalled');
+export const OnQueueProgress: ListenerDecorator = listenerDecorator('progress');
 export const OnQueueWaiting: ListenerDecorator = listenerDecorator('waiting');
 export const OnQueueError: () => MethodDecorator = () => listenerDecorator('error')();
 

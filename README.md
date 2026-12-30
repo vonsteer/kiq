@@ -115,6 +115,21 @@ JavaScript can't kill a running promise. At `timeoutMs`, kiq aborts `ctx.signal`
 
 Throw `UnrecoverableError` to fail a job at once.
 
+Call `ctx.discard()` to let the current attempt finish, but without a retry if it fails.
+
+### Progress
+
+```ts
+const importRows = kiq.task('import-rows', async ({ file }: { file: string }, ctx) => {
+  for (const page of pages(file, { after: Number(ctx.job.progress ?? 0) })) {
+    await save(page);
+    await ctx.updateProgress(page.number);
+  }
+});
+```
+
+Progress is saved with the job, so a retry can continue where the last attempt stopped. Workers emit `progress`, and `kiq.get()` shows the last value. `ctx.updateData(data)` changes the data for the next attempt.
+
 ### Big payloads
 
 ```ts

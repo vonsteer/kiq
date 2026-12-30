@@ -18,5 +18,6 @@ ON CONFLICT (queue, id) DO UPDATE SET
   finished_at = NULL,
   expires_at = NULL,
   result = NULL,
+  progress = NULL,
   error = NULL
 WHERE existing.expires_at <= $11;

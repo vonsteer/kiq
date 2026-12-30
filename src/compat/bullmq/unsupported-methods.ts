@@ -23,8 +23,6 @@ export const JOB_METHODS = [
   'removeUnprocessedChildren',
   'retry',
   'toFlowEntry',
-  'updateData',
-  'updateProgress',
   'waitUntilFinished',
 ] as const;
 

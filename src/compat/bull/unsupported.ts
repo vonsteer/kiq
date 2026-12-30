@@ -31,20 +31,16 @@ const QUEUE_METHODS = [
 ] as const;
 
 const JOB_METHODS = [
-  'discard',
   'extendLock',
-  'isDiscarded',
   'lockKey',
   'log',
   'moveToCompleted',
   'moveToDelayed',
   'moveToFailed',
-  'progress',
   'promote',
   'releaseLock',
   'retry',
   'takeLock',
-  'update',
 ] as const;
 
 const EVENTS: readonly unknown[] = [
@@ -55,7 +51,6 @@ const EVENTS: readonly unknown[] = [
   'duplicated',
   'lock-extension-failed',
   'paused',
-  'progress',
   'removed',
   'resumed',
 ];

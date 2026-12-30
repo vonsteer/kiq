@@ -125,6 +125,12 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       return true;
     },
 
+    async update({ lease, change }) {
+      const entry = held(lease);
+      if (entry) Object.assign(entry.job, JSON.parse(JSON.stringify(change)));
+      return entry !== undefined;
+    },
+
     async complete({ lease, result }) {
       return settle(lease, (entry) =>
         finish(entry, {

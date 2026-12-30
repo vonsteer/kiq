@@ -12,7 +12,7 @@ import { KiqUnsupportedError } from '../src/errors.js';
 import type { Kiq } from '../src/kiq.js';
 import type { Backend } from '../src/types.js';
 import { newJob } from './conformance.js';
-import { advance, testKiq } from './helpers.js';
+import { advance, testKiq, until } from './helpers.js';
 
 const NOW = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -34,7 +34,6 @@ const ids = (jobs: Job[]): string[] => jobs.map(({ id }) => id);
 const boom = async (): Promise<never> => {
   throw new Error('boom');
 };
-const until = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('new Queue', () => {
   it('is both the default and a named export', () => {
@@ -495,7 +494,6 @@ describe('attemptsMade and events', () => {
   it.each([
     'global:completed',
     'global:failed',
-    'progress',
     'paused',
     'resumed',
     'drained',
@@ -695,6 +693,69 @@ describe('close', () => {
   });
 });
 
+describe('a running job', () => {
+  it('keeps its progress and new data for the next attempt', async () => {
+    const { queue } = createQueue<{ page: number }>();
+    const seen: unknown[] = [];
+    const events: unknown[] = [];
+    queue.on('progress', (job, progress) => events.push([job.id, progress]));
+    void queue.process(async (job) => {
+      seen.push([job.data, job.progress()]);
+      await job.update({ page: job.data.page + 1 });
+      await job.progress({ done: [job.attemptsMade] });
+      seen.push([job.data, job.progress()]);
+      if (job.attemptsMade === 0) throw new Error('boom');
+    });
+    const { id } = await queue.add({ page: 1 }, { attempts: 2 });
+    await advance(1_000);
+    expect(seen).toEqual([
+      [{ page: 1 }, 0],
+      [{ page: 2 }, { done: [0] }],
+      [{ page: 2 }, { done: [0] }],
+      [{ page: 3 }, { done: [1] }],
+    ]);
+    expect(events).toEqual([
+      [id, { done: [0] }],
+      [id, { done: [1] }],
+    ]);
+    const stored = await queue.getJob(id);
+    expect(stored?.data).toEqual({ page: 3 });
+    expect(stored?.toJSON()).toMatchObject({ progress: { done: [1] } });
+    await queue.close();
+  });
+
+  it('is not retried once it is discarded', async () => {
+    const { queue } = createQueue();
+    const discarded: boolean[] = [];
+    void queue.process(async (job) => {
+      discarded.push(job.isDiscarded());
+      await job.discard();
+      discarded.push(job.isDiscarded());
+      throw new Error('boom');
+    });
+    const { id } = await queue.add({}, { attempts: 5 });
+    await advance(1_000);
+    expect(discarded).toEqual([false, true]);
+    expect(await queue.getJob(id)).toMatchObject({ failedReason: 'boom', attemptsMade: 1 });
+    expect(await queue.getFailedCount()).toBe(1);
+    await queue.close();
+  });
+
+  it('can only be changed by its own processor', async () => {
+    const { queue } = createQueue();
+    const job = await queue.add({});
+    const refused = (method: string) =>
+      new KiqUnsupportedError({
+        option: `job.${method} outside the processor of the job`,
+        by: '@vonsteer/kiq/bull',
+      });
+    await expect(job.update({})).rejects.toEqual(refused('update'));
+    await expect(job.progress(1)).rejects.toEqual(refused('progress'));
+    await expect(job.discard()).rejects.toEqual(refused('discard'));
+    expect(job.progress()).toBe(0);
+  });
+});
+
 describe('what kiq does not do', () => {
   it.each([
     'pause',
@@ -722,12 +783,9 @@ describe('what kiq does not do', () => {
   });
 
   it.each([
-    'progress',
     'log',
     'retry',
     'promote',
-    'update',
-    'discard',
     'moveToCompleted',
     'moveToFailed',
     'lockKey',

@@ -20,3 +20,4 @@ export function recordEvents(worker: Worker): string[] {
 }
 
 export const advance = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms);
+export const until = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

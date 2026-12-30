@@ -10,12 +10,14 @@ import { forcedClose } from './forced-close.js';
 import { gracefulClose } from './graceful-close.js';
 import { mixedStates } from './mixed-states.js';
 import { priority } from './priority.js';
+import { progress } from './progress.js';
 import { rateLimit } from './rate-limit.js';
 import { removeOnComplete } from './remove-on-complete.js';
 import { removeWaiting } from './remove-waiting.js';
 import { repeat } from './repeat.js';
 import { stalled } from './stalled.js';
 import { timeout } from './timeout.js';
+import { updateAndDiscard } from './update-and-discard.js';
 
 export const scenarios: Scenario[] = [
   fifo,
@@ -26,6 +28,8 @@ export const scenarios: Scenario[] = [
   fixedBackoff,
   exponentialBackoff,
   finalFailure,
+  progress,
+  updateAndDiscard,
   concurrency,
   rateLimit,
   repeat,

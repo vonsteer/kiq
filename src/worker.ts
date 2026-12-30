@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { type BackoffDelay, backoffDelay } from './backoff.js';
+import { claimWithinLimit } from './claim-within-limit.js';
 import { createIdle } from './idle.js';
-import type { KiqRuntime, RateLimit } from './kiq.js';
+import type { KiqRuntime } from './kiq.js';
 import { type Outcome, runJob, toError } from './run-job.js';
 import type { Handler, RegisteredTask } from './task.js';
 import { sleep } from './timers.js';
@@ -29,6 +30,7 @@ export interface WorkerEvents {
   retrying: [job: JobRecord, error: Error];
   failed: [job: JobRecord, error: Error];
   stalled: [job: JobRecord];
+  progress: [job: JobRecord, progress: unknown];
   error: [error: Error];
 }
 
@@ -123,37 +125,11 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   #claim(queue: string, max: number): Promise<Lease[]> {
-    const limit = this.#runtime.rateLimits.get(queue);
-    if (limit) return this.#claimWithinRateLimit(queue, limit);
-    return this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs });
-  }
-
-  async #claimWithinRateLimit(queue: string, limit: RateLimit): Promise<Lease[]> {
-    const { backend } = this.#runtime;
-    const { signal } = this.#closing;
-    while (!signal.aborted) {
-      const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs });
-      if (!lease) return [];
-      const waitMs = await this.#takeRateLimit(lease, limit);
-      if (waitMs === 0) return [lease];
-      await sleep(waitMs, signal);
-    }
-    return [];
-  }
-
-  async #takeRateLimit(lease: Lease, limit: RateLimit): Promise<number> {
-    const { backend } = this.#runtime;
-    let waitMs = -1;
-    try {
-      waitMs = await backend.rateLimit({
-        key: lease.job.queue,
-        max: limit.max,
-        windowMs: limit.durationMs,
-      });
-    } finally {
-      if (waitMs !== 0) await backend.release({ lease });
-    }
-    return waitMs;
+    const { backend, rateLimits } = this.#runtime;
+    const claim = { queue, leaseMs: this.#leaseMs };
+    const limit = rateLimits.get(queue);
+    if (!limit) return backend.claim({ ...claim, max });
+    return claimWithinLimit({ ...claim, backend, limit, signal: this.#closing.signal });
   }
 
   async #process(lease: Lease): Promise<void> {
@@ -183,6 +159,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
         job = loaded;
         this.emit('active', job);
       },
+      onProgress: (progress) => this.emit('progress', job, progress),
       onError: (error) => this.#report(error),
     });
     await this.#settle({ lease, job, outcome });

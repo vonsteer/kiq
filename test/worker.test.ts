@@ -4,7 +4,7 @@ import { UnrecoverableError } from '../src/errors.js';
 import type { Handler } from '../src/task.js';
 import type { Backend, PayloadStore } from '../src/types.js';
 import { newJob } from './conformance.js';
-import { advance, recordEvents, testKiq } from './helpers.js';
+import { advance, recordEvents, testKiq, until } from './helpers.js';
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_700_000_000_000 }));
 afterEach(() => void vi.useRealTimers());
@@ -521,4 +521,68 @@ it('closes at once when a claim fails while it closes', async () => {
   reject(new Error('down'));
   await closed;
   expect(events).toEqual(['error down']);
+});
+
+it('lets a handler change its job until the handler loses it', async () => {
+  const kiq = testKiq();
+  const changes: Promise<unknown>[] = [];
+  const task = kiq.task('t', async (_: { page: number }, ctx) => {
+    await ctx.updateData({ page: 2 });
+    await ctx.updateProgress({ percent: 50 });
+    changes.push(until(500).then(() => ctx.updateProgress('late')));
+    changes.push(until(500).then(() => ctx.updateData('late')));
+    return [ctx.job.data, ctx.job.progress];
+  });
+  const handle = await task.kiq({ page: 1 });
+  const worker = kiq.worker({ concurrency: 1 });
+  const progress: unknown[] = [];
+  worker.on('progress', (job, value) => progress.push([job.id, value]));
+  await worker.start();
+  await advance(100);
+  const settled = Promise.allSettled(changes);
+  await advance(1_000);
+  const error = expect.objectContaining({ message: expect.stringContaining('no longer runs') });
+  expect(await settled).toEqual([
+    { status: 'rejected', reason: error },
+    { status: 'rejected', reason: error },
+  ]);
+  expect(progress).toEqual([[handle.id, { percent: 50 }]]);
+  expect(await kiq.get(handle)).toMatchObject({
+    data: { page: 2 },
+    progress: { percent: 50 },
+    result: [{ page: 2 }, { percent: 50 }],
+  });
+  await worker.close();
+});
+
+it('refuses changes from a handler that ran into its time limit', async () => {
+  const kiq = testKiq();
+  const changes: Promise<void>[] = [];
+  const task = kiq.task('t', { timeoutMs: 100 }, async (_: void, ctx) => {
+    await until(200);
+    changes.push(ctx.updateProgress(1));
+    await Promise.allSettled(changes);
+  });
+  await task.kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(150);
+  const settled = until(100).then(() => Promise.allSettled(changes));
+  await advance(500);
+  expect(await settled).toMatchObject([{ status: 'rejected' }]);
+  await worker.close();
+});
+
+it('gives a discarded job no other attempt', async () => {
+  const kiq = testKiq();
+  const task = kiq.task('t', { attempts: 5 }, (_: void, ctx) => {
+    ctx.discard();
+    throw new Error('boom');
+  });
+  const handle = await task.kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(1_000);
+  expect(await kiq.get(handle)).toMatchObject({ state: 'failed', error: 'boom', attemptsMade: 1 });
+  await worker.close();
 });

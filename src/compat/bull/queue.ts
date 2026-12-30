@@ -1,7 +1,9 @@
 import { toError } from '../../run-job.js';
+import type { Ctx } from '../../task.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import type { Worker } from '../../worker.js';
 import { addAll } from '../add-all.js';
+import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { bullBackoffDelay } from './backoff.js';
 import { emitSafely, forwardEvents } from './events.js';
@@ -160,9 +162,9 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       maxStalledCount,
       backoffDelay: bullBackoffDelay,
       ...(lockDuration ? { leaseMs: lockDuration } : {}),
-      handler: (_, { job, signal }) => {
-        useBullTimeoutError({ signal, timeoutMs: job.opts.timeoutMs });
-        return this.#run(job);
+      handler: (_, ctx) => {
+        useBullTimeoutError({ signal: ctx.signal, timeoutMs: ctx.job.opts.timeoutMs });
+        return this.#run(ctx);
       },
     });
     this.#workers.push(worker);
@@ -170,10 +172,12 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     return worker.start();
   }
 
-  #run(record: JobRecord): Promise<unknown> {
+  #run(ctx: Ctx): Promise<unknown> {
+    const { job: record } = ctx;
     const handler = this.#handlers.get(record.name) ?? this.#handlers.get('*');
     if (!handler) throw new Error(`Missing process handler for job type ${record.name}`);
     const job = this.toJob(record);
+    setContext(job, ctx);
     const jobPromise = callHandler(handler, job);
     emitSafely(this, () => this.emit('active', job, jobPromise, 'waiting'));
     return jobPromise;
