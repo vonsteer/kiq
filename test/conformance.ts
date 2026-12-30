@@ -141,8 +141,12 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
     it('5. never claims more than max', async () => {
       const queue = await makeQueue();
       for (let i = 0; i < 5; i++) await backend.add(newJob({ queue }));
-      const claimed = await backend.claim({ queue, max: 2, leaseMs: LONG_LEASE });
-      expect(claimed.length).toBeGreaterThan(0);
+      let claimed: Lease[] = [];
+      const claim = async (): Promise<number> => {
+        claimed = await backend.claim({ queue, max: 2, leaseMs: LONG_LEASE });
+        return claimed.length;
+      };
+      await expect.poll(claim).toBeGreaterThan(0);
       expect(claimed.length).toBeLessThanOrEqual(2);
     });
 

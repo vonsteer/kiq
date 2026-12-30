@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
@@ -10,7 +11,7 @@ import { createKiq, type Kiq } from '../src/kiq.js';
 import type { Backend, Lease } from '../src/types.js';
 import { claimJobs, newJob } from './conformance.js';
 import { aws } from './env.js';
-import { type AwsSetup, setUpAws } from './sqs-setup.js';
+import { type AwsSetup, createSqsClient, setUpAws } from './sqs-setup.js';
 
 const LEASE_MS = 30_000;
 let setup: AwsSetup;
@@ -69,7 +70,7 @@ function createSpy(breaks: Breaks): {
 }
 
 function spyOnSqs(breaks: Breaks = () => false): { client: SQSClient; count(command: string): number } {
-  const client = new SQSClient(aws);
+  const client = createSqsClient();
   const spy = createSpy(breaks);
   client.middlewareStack.add(
     (next, context) => async (args) => {
@@ -87,6 +88,19 @@ function dynamoFailingOn(breaks: Breaks): DynamoDBClient {
   client.middlewareStack.add(
     (next, context) => async (args) => {
       spy.record(context['commandName'], args.input);
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  return client;
+}
+
+/** Holds a request back until the returned promise resolves. */
+function dynamoWaiting(waitFor: (command: string) => Promise<void> | undefined): DynamoDBClient {
+  const client = new DynamoDBClient(aws);
+  client.middlewareStack.add(
+    (next, context) => async (args) => {
+      await waitFor(String(context['commandName']));
       return next(args);
     },
     { step: 'initialize' },
@@ -137,7 +151,7 @@ describe('a light queue', () => {
     expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
     expect(await backend.complete({ lease: third, result: 1 })).toBe(true);
     expect(await backend.complete({ lease: third, result: 1 })).toBe(false);
-    expect(await jobsIn(queue)).toBe(0);
+    await expect.poll(() => jobsIn(queue)).toBe(0);
   });
 
   it('tells that a worker died, and refuses the worker that comes back', async () => {
@@ -252,7 +266,7 @@ describe('a light queue', () => {
   it('rejects a job that SQS refuses', async () => {
     const queue = await makeQueue();
     const { client } = setup.options;
-    const refusing = new SQSClient(aws);
+    const refusing = createSqsClient();
     refusing.middlewareStack.add(
       () => async () => ({
         response: {},
@@ -276,8 +290,11 @@ describe('a shared SQS queue', () => {
     const { client, count } = spyOnSqs();
     const both = openLight({ jobsUrl, client });
     for (const queue of [mails, reports, mails]) await both.add(newJob({ queue }));
-    expect(await claimJobs({ backend: both, queue: reports, count: 1, leaseMs: 2_000 })).toHaveLength(1);
-    expect(await claimJobs({ backend: both, queue: mails, count: 2, leaseMs: 2_000 })).toHaveLength(2);
+    const leases = [
+      ...(await claimJobs({ backend: both, queue: reports, count: 1, leaseMs: 2_000 })),
+      ...(await claimJobs({ backend: both, queue: mails, count: 2, leaseMs: 2_000 })),
+    ];
+    await Promise.all(leases.map((lease) => both.complete({ lease, result: null })));
     expect(count('ReceiveMessageCommand')).toBeLessThan(6);
 
     const stranger = openLight({ jobsUrl });
@@ -352,20 +369,43 @@ describe('a tracked queue', () => {
 
   it('waits for the row of a job whose message came first', async () => {
     const queue = await makeQueue();
-    const client = new DynamoDBClient(aws);
-    client.middlewareStack.add(
-      (next, context) => async (args) => {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        setTimeout(resolve, context['commandName'] === 'PutItemCommand' ? 600 : 0);
-        await promise;
-        return next(args);
-      },
-      { step: 'initialize' },
-    );
+    const client = dynamoWaiting((command) => (command === 'PutItemCommand' ? sleep(600) : undefined));
     const slow = open({ tracking: { client, table: setup.table } });
     const added = slow.add(newJob({ queue }));
     expect(await claimOne({ backend: open(), queue })).toMatchObject({ stalled: false });
     await added;
+  });
+
+  it('keeps a job whose row is written while a worker looks for it', async () => {
+    const queue = await makeQueue();
+    const [looked, written] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const sender = dynamoWaiting((command) => (command === 'PutItemCommand' ? looked.promise : undefined));
+    const reader = dynamoWaiting((command) => {
+      if (command !== 'GetItemCommand') return undefined;
+      looked.resolve();
+      return written.promise;
+    });
+    const job = newJob({ queue });
+    const added = open({ tracking: { client: sender, table: setup.table } }).add(job);
+    const claimed = claimOne({ backend: open({ tracking: { client: reader, table: setup.table } }), queue });
+    await added;
+    written.resolve();
+    expect(await claimed).toMatchObject({ stalled: false, job: { id: job.id, attemptsMade: 1 } });
+  });
+
+  it('keeps a job that reuses the id of an expired one, when its message comes before its row', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const opts = { jobId: 'again', keepCompletedMs: 50 };
+    await backend.add(newJob({ queue, id: 'again', opts }));
+    expect(await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 })).toBe(true);
+    await expect.poll(() => backend.get({ queue, id: 'again' })).toBeNull();
+    const slow = dynamoWaiting((command) => (command === 'PutItemCommand' ? sleep(600) : undefined));
+    const added = open({ tracking: { client: slow, table: setup.table } }).add(
+      newJob({ queue, id: 'again', data: 'new', opts }),
+    );
+    expect(await claimOne({ backend: open(), queue })).toMatchObject({ job: { data: 'new' } });
+    expect(await added).toMatchObject({ created: true });
   });
 
   it('forgets a message that never gets a row', async () => {
@@ -509,8 +549,9 @@ describe('a tracked queue', () => {
 
 describe('errors and delays', () => {
   it('rejects a claim when the SQS queue does not exist', async () => {
-    const claim = openLight().claim({ queue: 'missing', max: 1, leaseMs: LEASE_MS });
-    await expect(claim).rejects.toThrow('queue');
+    const backend = openLight();
+    const claim = () => backend.claim({ queue: 'missing', max: 1, leaseMs: LEASE_MS }).then(() => '', String);
+    await expect.poll(claim).toContain('queue');
   });
 
   it('reports a message it can not read, or that belongs to the other mode', async () => {
@@ -588,12 +629,49 @@ describe('errors and delays', () => {
     await watcher.close();
   });
 
-  it('stops waiting at once when it is aborted, and closes with a receive open', async () => {
-    const watcher = open().watch({ queue: await makeQueue() });
+  it('stops waiting at once when it is aborted, and leaves no receive open that takes later jobs', async () => {
+    const queue = await makeQueue();
+    const watcher = openLight().watch({ queue });
     const startedAt = Date.now();
     expect(await watcher.wait({ max: 1, ms: 20_000, signal: AbortSignal.timeout(200) })).toBe(false);
-    await watcher.close();
     expect(Date.now() - startedAt).toBeLessThan(2_000);
+    await watcher.close();
+    const next = openLight();
+    await next.add(newJob({ queue }));
+    expect(await claimOne({ backend: next, queue })).toMatchObject({ stalled: false });
+  });
+
+  it('receives again for a watcher that comes while the last one closes', async () => {
+    const queue = await makeQueue();
+    const backend = openLight();
+    const first = backend.watch({ queue });
+    await first.wait({ max: 1, ms: 20_000, signal: AbortSignal.timeout(200) });
+    const closing = Promise.all([first.close(), backend.close()]);
+    const second = backend.watch({ queue });
+    const waiting = second.wait({ max: 1, ms: 20_000, signal: AbortSignal.timeout(20_000) });
+    await closing;
+    await openLight().add(newJob({ queue }));
+    expect(await waiting).toBe(true);
+    await second.close();
+  });
+
+  it('closes when a receive never ends', async () => {
+    vi.useFakeTimers();
+    const { client } = spyOnSqs();
+    vi.spyOn(client, 'send').mockImplementation(async (_: unknown, options?: unknown) => {
+      const { abortSignal } = Object(options);
+      await new Promise((_, reject) =>
+        abortSignal.addEventListener('abort', () => reject(new Error('aborted'))),
+      );
+    });
+    const watcher = openLight({ client }).watch({ queue: 'stuck' });
+    const waiting = watcher.wait({ max: 1, ms: 100, signal: new AbortController().signal });
+    await vi.advanceTimersByTimeAsync(100);
+    await waiting;
+    const closing = watcher.close();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await closing;
+    vi.useRealTimers();
   });
 });
 

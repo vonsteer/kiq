@@ -37,8 +37,9 @@ Docker runs Postgres, Redis and an AWS emulator, so you don't need an AWS accoun
 1. Fork the repo and create a branch.
 2. Add a test that fails without your change.
 3. Run `npm run check` and `npm test`.
-4. Give the pull request a title that users will understand, because it goes into the release notes.
-5. Start the commit title with an emoji from [gitmoji](https://gitmoji.dev), for example `🐛 Release leases on close`.
+4. If you change the SQS backend, also run `test/sqs.test.ts` and `test/sqs-modes.test.ts` on real AWS. Set `KIQ_AWS_ACCOUNT` and `AWS_REGION`, and use credentials that are limited to `kiq-test-*`. The tests leave their queues and some tables behind, so delete those afterwards.
+5. Give the pull request a title that users will understand, because it goes into the release notes.
+6. Start the commit title with an emoji from [gitmoji](https://gitmoji.dev), for example `🐛 Release leases on close`.
 
 The [code standards](AGENTS.md#code-standards) explain the style we follow. By contributing, you agree that your work is released under the [MIT license](LICENSE).
 

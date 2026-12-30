@@ -32,7 +32,7 @@ There are also `active`, `stalled` and `progress`. A worker only emits events fo
 process.once('SIGTERM', () => worker.close());
 ```
 
-`close()` stops taking jobs and waits up to 30 seconds for the running ones. It then aborts their `ctx.signal` and gives them back, so another worker can run them at once. Pass another limit in ms with `close(10_000)`, and keep it below the time your platform waits before it kills the process.
+`close()` stops taking jobs and waits up to 30 seconds for the running ones. It then aborts their `ctx.signal` and gives them back, so another worker can run them at once. Pass another limit in ms with `close(10_000)`, and keep it below the time your platform waits before it kills the process. On SQS, `close()` can take up to 10 seconds even with a shorter limit.
 
 kiq doesn't close the clients you passed in. Close them after the worker.
 
