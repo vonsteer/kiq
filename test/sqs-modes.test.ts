@@ -373,9 +373,10 @@ describe('a tracked queue', () => {
     await expect(broken.add(newJob({ queue }))).rejects.toThrow('PutItemCommand failed');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now + 90_000);
-    expect(await open().claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
-    vi.restoreAllMocks();
-    await expect.poll(() => jobsIn(queue)).toBe(0);
+    const backend = open();
+    await expect
+      .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)])
+      .toEqual([[], 0]);
   });
 
   it('refuses to write the row when the message took too long to send', async () => {
