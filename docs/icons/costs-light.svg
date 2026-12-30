@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 366" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" role="img" aria-label="Cost of 10 million jobs a month on AWS, by backend">
+<text x="0" y="16" font-size="15" font-weight="600" fill="#1f2328">10 million jobs a month on AWS, in US dollars</text>
+<rect x="0" y="31" width="11" height="11" rx="2" fill="#7c3aed"/><text x="17" y="41" font-size="12" fill="#59636e">SQS requests</text>
+<rect x="124" y="31" width="11" height="11" rx="2" fill="#0d9488"/><text x="141" y="41" font-size="12" fill="#59636e">DynamoDB requests</text>
+<rect x="283" y="31" width="11" height="11" rx="2" fill="#9ca3af"/><text x="300" y="41" font-size="12" fill="#59636e">Servers, whether busy or idle</text>
+<text x="200" y="76" text-anchor="end" fill="#1f2328">Postgres you already run</text>
+<line x1="210" y1="57" x2="210" y2="87" stroke="#d1d9e0"/>
+<text x="218.0" y="76" font-weight="600" fill="#1f2328">$0 extra, while it has room</text>
+<text x="200" y="106" text-anchor="end" fill="#1f2328">SQS</text>
+<line x1="210" y1="87" x2="210" y2="117" stroke="#d1d9e0"/>
+<rect x="210.0" y="92" width="29.0" height="20" fill="#7c3aed"/>
+<text x="247.0" y="106" font-weight="600" fill="#1f2328">$15</text>
+<text x="200" y="136" text-anchor="end" fill="#1f2328">SQS with DynamoDB</text>
+<line x1="210" y1="117" x2="210" y2="147" stroke="#d1d9e0"/>
+<rect x="210.0" y="122" width="29.0" height="20" fill="#7c3aed"/>
+<rect x="239.0" y="122" width="35.4" height="20" fill="#0d9488"/>
+<text x="282.4" y="136" font-weight="600" fill="#1f2328">$34</text>
+<text x="200" y="166" text-anchor="end" fill="#1f2328">Valkey, 2 × t4g.small</text>
+<line x1="210" y1="147" x2="210" y2="177" stroke="#d1d9e0"/>
+<rect x="210.0" y="152" width="70.1" height="20" fill="#9ca3af"/>
+<text x="288.1" y="166" font-weight="600" fill="#1f2328">$37</text>
+<text x="200" y="196" text-anchor="end" fill="#1f2328">Redis, 2 × t4g.small</text>
+<line x1="210" y1="177" x2="210" y2="207" stroke="#d1d9e0"/>
+<rect x="210.0" y="182" width="87.6" height="20" fill="#9ca3af"/>
+<text x="305.6" y="196" font-weight="600" fill="#1f2328">$47</text>
+<text x="200" y="226" text-anchor="end" fill="#1f2328">Postgres, t4g.small Multi-AZ</text>
+<line x1="210" y1="207" x2="210" y2="237" stroke="#d1d9e0"/>
+<rect x="210.0" y="212" width="97.6" height="20" fill="#9ca3af"/>
+<text x="315.6" y="226" font-weight="600" fill="#1f2328">$52</text>
+<text x="200" y="256" text-anchor="end" fill="#1f2328">Valkey, 2 × m7g.large</text>
+<line x1="210" y1="237" x2="210" y2="267" stroke="#d1d9e0"/>
+<rect x="210.0" y="242" width="346.1" height="20" fill="#9ca3af"/>
+<text x="564.1" y="256" font-weight="600" fill="#1f2328">$185</text>
+<text x="200" y="286" text-anchor="end" fill="#1f2328">Redis, 2 × m7g.large</text>
+<line x1="210" y1="267" x2="210" y2="297" stroke="#d1d9e0"/>
+<rect x="210.0" y="272" width="432.6" height="20" fill="#9ca3af"/>
+<text x="650.6" y="286" font-weight="600" fill="#1f2328">$231</text>
+<text x="200" y="316" text-anchor="end" fill="#1f2328">Postgres, m7g.large Multi-AZ</text>
+<line x1="210" y1="297" x2="210" y2="327" stroke="#d1d9e0"/>
+<rect x="210.0" y="302" width="470.0" height="20" fill="#9ca3af"/>
+<text x="688.0" y="316" font-weight="600" fill="#1f2328">$251</text>
+<text x="0" y="358" font-size="12" fill="#59636e">On-demand list prices in us-east-1, December 2026. Job rows up to 1 KB, sent one at a time.</text></svg>

@@ -13,7 +13,7 @@
 [![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
 [![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-[Getting started](docs/getting-started.md) · [Guide](docs/tasks.md) · [Backends](docs/backends.md) · [From Bull](docs/migrating-from-bull.md) · [From BullMQ](docs/migrating-from-bullmq.md) · [API](docs/reference.md)
+[Why kiq](docs/why.md) · [Getting started](docs/getting-started.md) · [Guide](docs/tasks.md) · [Backends](docs/backends.md) · [From Bull](docs/migrating-from-bull.md) · [From BullMQ](docs/migrating-from-bullmq.md) · [API](docs/reference.md)
 
 </div>
 
@@ -30,6 +30,21 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 - 🔁 **Drop-in for Bull and BullMQ.** [Change the imports](#replace-bull-or-bullmq) and keep your processors, also with NestJS.
 - 🔒 **Transactions.** On Postgres, a job can commit together with your own data.
 - 📦 **Complete.** Retries, schedules, rate limits, time limits, pause and [more](#features).
+
+## Why kiq
+
+Bull and BullMQ need Redis, and pg-boss needs Postgres. With kiq you choose where jobs live, and can change it later without rewriting them. That choice decides most of the bill:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icons/costs-dark.svg">
+  <img src="docs/icons/costs-light.svg" alt="Cost of 10 million jobs a month on AWS: nothing extra on a Postgres you already run, $15 on SQS, $34 on SQS with DynamoDB, $37 to $52 on two small servers and $185 to $251 on two large ones" width="740">
+</picture>
+
+- Two large Redis nodes cost $231 a month, busy or idle. SQS runs the same 10 million jobs for $15, and SQS with DynamoDB for $34.
+- If you already run Postgres and it has room, you can turn off the Redis that only holds jobs.
+- With constant high traffic, Valkey is cheaper than SQS.
+
+[Why kiq](docs/why.md) has the prices at other volumes, how we counted, and how fast each backend is.
 
 ## Quick start
 

@@ -22,6 +22,7 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 
 ## Where to go
 
+- Is it for you? Read [Why kiq](why.md), with the cost and speed of each backend.
 - New to kiq? Start with [Getting started](getting-started.md).
 - Using Bull or BullMQ? Read [Migrating from Bull](migrating-from-bull.md) or [Migrating from BullMQ](migrating-from-bullmq.md).
 - Not sure where to keep your jobs? Compare the [backends](backends.md).
