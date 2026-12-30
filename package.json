@@ -137,12 +137,11 @@
   "scripts": {
     "check": "tsc --noEmit && biome check .",
     "format": "biome check --write .",
-    "build": "tsup",
-    "test": "vitest run --project unit --typecheck",
-    "test:int": "vitest run --project int",
+    "build": "tsdown",
+    "test": "vitest run --project unit --typecheck --coverage",
     "test:diff": "vitest run --project diff",
-    "test:soak": "tsup && vitest run --project soak",
-    "example": "tsup && tsup examples/webhook-delivery/main.ts --no-config --format esm --out-dir examples/dist && node examples/dist/main.js",
+    "test:soak": "tsdown && vitest run --project soak",
+    "example": "tsdown && tsdown examples/webhook-delivery/main.ts --no-config --format esm --out-dir examples/dist && node examples/dist/main.mjs",
     "check:package": "publint && attw --pack . --profile node16"
   },
   "peerDependencies": {
@@ -199,6 +198,7 @@
     "@nestjs/testing": "^12.8.0",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "bull": "^4.16.5",
     "bullmq": "^6.9.8",
     "ioredis": "^6.2.0",
@@ -206,8 +206,8 @@
     "publint": "^0.3.25",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
-    "tsup": "^9.0.0",
-    "typescript": "^6.0.3",
+    "tsdown": "^0.23.13",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
