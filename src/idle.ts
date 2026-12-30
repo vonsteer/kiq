@@ -32,7 +32,7 @@ export function createIdle(args: {
   }
 
   async function untilNextJob(lookedAt: number): Promise<number> {
-    const runAt = await backend.nextRunAt({ queue });
+    const runAt = (await backend.nextRunAt?.({ queue })) ?? Number.POSITIVE_INFINITY;
     return runAt > lookedAt ? Math.max(runAt - Date.now(), 0) : LOOK_AGAIN_MS;
   }
 

@@ -1,0 +1,541 @@
+import { randomUUID } from 'node:crypto';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
+import { Queue as BullQueue } from '../src/compat/bull/index.js';
+import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
+import { createKiq, type Kiq } from '../src/kiq.js';
+import type { Backend, Lease } from '../src/types.js';
+import { claimJobs, newJob } from './conformance.js';
+import { aws } from './env.js';
+import { type AwsSetup, setUpAws } from './sqs-setup.js';
+
+const LEASE_MS = 30_000;
+let setup: AwsSetup;
+const opened: Backend[] = [];
+
+beforeAll(async () => {
+  setup = await setUpAws();
+});
+afterEach(() => void vi.restoreAllMocks());
+afterAll(async () => {
+  await Promise.all(opened.map((backend) => backend.close()));
+  await setup.close();
+});
+
+function open(options: Partial<SqsBackendOptions> = {}): Backend {
+  const backend = sqsBackend({ ...setup.options, ...options });
+  opened.push(backend);
+  return backend;
+}
+
+function openLight(options: Partial<SqsBackendOptions> = {}): Backend {
+  const { client, jobsUrl, delaysUrl } = { ...setup.options, ...options };
+  const backend = sqsBackend({ client, jobsUrl, delaysUrl });
+  opened.push(backend);
+  return backend;
+}
+
+async function makeQueue(): Promise<string> {
+  const queue = `q-${randomUUID()}`;
+  await setup.createQueue(queue);
+  return queue;
+}
+
+async function claimOne(args: { backend: Backend; queue: string; leaseMs?: number }): Promise<Lease> {
+  const [lease] = await claimJobs({ ...args, count: 1 });
+  if (!lease) throw new Error('nothing was claimed');
+  return lease;
+}
+
+type Breaks = (request: { command: string; input: string }) => boolean;
+
+/** Counts requests, and lets a test break some of them. */
+function createSpy(breaks: Breaks): {
+  record(command: unknown, input: object): void;
+  count(command: string): number;
+} {
+  const commands: string[] = [];
+  return {
+    record(name, input) {
+      const command = String(name);
+      commands.push(command);
+      if (breaks({ command, input: JSON.stringify(input) })) throw new Error(`${command} failed`);
+    },
+    count: (command) => commands.filter((name) => name === command).length,
+  };
+}
+
+function spyOnSqs(breaks: Breaks = () => false): { client: SQSClient; count(command: string): number } {
+  const client = new SQSClient(aws);
+  const spy = createSpy(breaks);
+  client.middlewareStack.add(
+    (next, context) => async (args) => {
+      spy.record(context['commandName'], args.input);
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  return { client, count: spy.count };
+}
+
+function dynamoFailingOn(breaks: Breaks): DynamoDBClient {
+  const client = new DynamoDBClient(aws);
+  const spy = createSpy(breaks);
+  client.middlewareStack.add(
+    (next, context) => async (args) => {
+      spy.record(context['commandName'], args.input);
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  return client;
+}
+
+const jobsIn = (queue: string): Promise<number> => setup.messagesIn(setup.options.jobsUrl(queue));
+
+describe('a light queue', () => {
+  it('runs, retries and finishes a job without DynamoDB', async () => {
+    const queue = await makeQueue();
+    const backend = openLight();
+    const job = newJob({ queue, data: { to: 'ada' }, opts: { attempts: 3 } });
+    expect(await backend.add(job)).toEqual({ id: job.id, created: true });
+
+    const first = await claimOne({ backend, queue });
+    expect(first).toMatchObject({
+      stalled: false,
+      job: { ...job, state: 'active', attemptsMade: 1, stalledCount: 0 },
+    });
+    const runAt = Date.now() + 1_200;
+    expect(await backend.retry({ lease: first, error: 'boom', runAt })).toBe(true);
+
+    const second = await claimOne({ backend, queue });
+    expect(Date.now()).toBeGreaterThanOrEqual(runAt);
+    expect(second).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
+    expect(await backend.release({ lease: second })).toBe(true);
+
+    const third = await claimOne({ backend, queue });
+    expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
+    expect(await backend.complete({ lease: third, result: 1 })).toBe(true);
+    expect(await backend.complete({ lease: third, result: 1 })).toBe(false);
+    expect(await jobsIn(queue)).toBe(0);
+  });
+
+  it('tells that a worker died, and refuses the worker that comes back', async () => {
+    const queue = await makeQueue();
+    const backend = openLight();
+    await backend.add(newJob({ queue }));
+    const lost = await claimOne({ backend, queue, leaseMs: 1_000 });
+    const other = openLight();
+    const lease = await claimOne({ backend: other, queue });
+    expect(lease).toMatchObject({ stalled: true, job: { attemptsMade: 2, stalledCount: 1 } });
+    expect(await backend.extend({ lease: lost, leaseMs: LEASE_MS })).toBe(false);
+    expect(await backend.complete({ lease: lost, result: 1 })).toBe(false);
+    expect(await backend.fail({ lease: lost, error: 'x' })).toBe(false);
+    expect(await other.extend({ lease, leaseMs: LEASE_MS })).toBe(true);
+    expect(await other.complete({ lease, result: 1 })).toBe(true);
+  });
+
+  it('fails a job at once after a crash with maxStalledCount 0', async () => {
+    const queue = await makeQueue();
+    const job = newJob({ queue });
+    const dead = openLight();
+    await dead.add(job);
+    await claimOne({ backend: dead, queue, leaseMs: 1_000 });
+    const kiq = createKiq({ backend: openLight() });
+    const handler = vi.fn();
+    const worker = kiq.worker({ queues: [queue], concurrency: 1, maxStalledCount: 0, handler });
+    const failed: string[] = [];
+    worker.on('failed', ({ id }) => failed.push(id));
+    await worker.start();
+    await expect.poll(() => failed, { timeout: 10_000 }).toEqual([job.id]);
+    await worker.close();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('drops a second job with the same id, also when both were delayed', async () => {
+    const queue = await makeQueue();
+    const backend = openLight();
+    const [first, second] = [openLight(), openLight()];
+    const slot = newJob({ queue, id: 'slot', opts: { delay: 1_500 } });
+    await Promise.all([first.add(slot), second.add(slot), backend.add(newJob({ queue, id: 'now' }))]);
+    await backend.add(newJob({ queue, id: 'now' }));
+    const leases = await claimJobs({ backend, queue, count: 2 });
+    expect(leases.map(({ job }) => job.id)).toEqual(['now', 'slot']);
+    await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+    await expect.poll(() => setup.messagesIn(setup.options.delaysUrl), { timeout: 5_000 }).toBe(0);
+    expect(await backend.claim({ queue, max: 5, leaseMs: LEASE_MS })).toEqual([]);
+  });
+
+  it('keeps failed jobs in the table, and refuses what it can not tell', async () => {
+    const queue = await makeQueue();
+    const { tracking } = setup.options;
+    const backend = open({ tracking: { ...tracking, except: [queue] } });
+    const job = newJob({ queue });
+    await backend.add(job);
+    await backend.fail({ lease: await claimOne({ backend, queue }), error: 'boom' });
+    expect(await backend.list({ queue, state: 'failed', limit: 5 })).toMatchObject([
+      { id: job.id, data: job.data, state: 'failed', error: 'boom', attemptsMade: 1 },
+    ]);
+    const unsupported = { code: 'KIQ_UNSUPPORTED' };
+    await expect(backend.get(job)).rejects.toMatchObject(unsupported);
+    await expect(backend.remove(job)).rejects.toMatchObject(unsupported);
+    await expect(backend.counts({ queue })).rejects.toMatchObject(unsupported);
+    await expect(backend.list({ queue, state: 'waiting', limit: 5 })).rejects.toMatchObject(unsupported);
+    const alone = openLight();
+    await expect(alone.list({ queue, state: 'failed', limit: 5 })).rejects.toMatchObject(unsupported);
+    await expect(alone.rateLimit({ key: queue, max: 1, windowMs: 1_000 })).rejects.toMatchObject(unsupported);
+  });
+
+  it('puts jobs that are added together in one request', async () => {
+    const queue = await makeQueue();
+    const { client, count } = spyOnSqs();
+    const backend = openLight({ client });
+    await Promise.all(Array.from({ length: 20 }, () => backend.add(newJob({ queue }))));
+    expect(count('SendMessageBatchCommand')).toBe(2);
+    const leases = await claimJobs({ backend, queue, count: 20 });
+    await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+    expect(count('DeleteMessageBatchCommand')).toBe(2);
+    const big = { data: 'x'.repeat(340_000) };
+    await Promise.all(Array.from({ length: 4 }, () => backend.add(newJob({ queue, ...big }))));
+    expect(count('SendMessageBatchCommand')).toBe(4);
+  });
+
+  it('completes nothing when the message can not be deleted', async () => {
+    const queue = await makeQueue();
+    const { client } = spyOnSqs(({ command }) => command === 'DeleteMessageBatchCommand');
+    const backend = openLight({ client });
+    await backend.add(newJob({ queue }));
+    expect(await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 })).toBe(false);
+    await expect(backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).rejects.toThrow('failed');
+  });
+
+  it('rejects a job that SQS refuses', async () => {
+    const queue = await makeQueue();
+    const { client } = setup.options;
+    const refusing = new SQSClient(aws);
+    refusing.middlewareStack.add(
+      () => async () => ({
+        response: {},
+        output: { $metadata: {}, Failed: [{ Id: '0', Code: 'Refused', Message: 'no', SenderFault: true }] },
+      }),
+      { step: 'initialize' },
+    );
+    const [bad, good] = [openLight({ client: refusing }), openLight({ client })];
+    await expect(bad.add(newJob({ queue }))).rejects.toThrow('SQS refused a message: Refused no');
+    await expect(good.add(newJob({ queue }))).resolves.toMatchObject({ created: true });
+  });
+});
+
+describe('a shared SQS queue', () => {
+  const shared = `shared-${randomUUID()}`;
+  const jobsUrl = (): string => setup.options.jobsUrl(shared);
+
+  it('gives each kiq queue its own jobs, and gives back the ones nobody here wants', async () => {
+    await setup.createQueue(shared);
+    const [mails, reports] = [`mails-${randomUUID()}`, `reports-${randomUUID()}`];
+    const { client, count } = spyOnSqs();
+    const both = openLight({ jobsUrl, client });
+    for (const queue of [mails, reports, mails]) await both.add(newJob({ queue }));
+    expect(await claimJobs({ backend: both, queue: reports, count: 1, leaseMs: 2_000 })).toHaveLength(1);
+    expect(await claimJobs({ backend: both, queue: mails, count: 2, leaseMs: 2_000 })).toHaveLength(2);
+    expect(count('ReceiveMessageCommand')).toBeLessThan(6);
+
+    const stranger = openLight({ jobsUrl });
+    await both.close();
+    await both.add(newJob({ queue: mails, id: 'kept' }));
+    await stranger.claim({ queue: reports, max: 1, leaseMs: 2_000 });
+    const lease = await claimOne({ backend: both, queue: mails, leaseMs: 2_000 });
+    expect(lease).toMatchObject({ stalled: false, job: { id: 'kept', attemptsMade: 1 } });
+  });
+
+  it('gives back the jobs it holds when its last worker closes', async () => {
+    const [mails, reports] = [`mails-${randomUUID()}`, `reports-${randomUUID()}`];
+    const backend = openLight({ jobsUrl });
+    const watcher = backend.watch({ queue: reports });
+    await backend.add(newJob({ queue: mails, id: 'kept' }));
+    await watcher.wait({ max: 1, ms: 500, signal: new AbortController().signal });
+    await watcher.close();
+    const lease = await claimOne({ backend: openLight({ jobsUrl }), queue: mails });
+    expect(lease).toMatchObject({ stalled: false, job: { id: 'kept', attemptsMade: 1 } });
+  });
+});
+
+describe('a tracked queue', () => {
+  it('drops the message of a job that was removed or replaced', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const job = newJob({ queue, id: 'again' });
+    await backend.add(job);
+    await backend.remove(job);
+    await backend.add(newJob({ queue, id: 'again', data: 'new' }));
+    expect(await claimOne({ backend, queue })).toMatchObject({ job: { data: 'new' } });
+    expect(await jobsIn(queue)).toBe(1);
+  });
+
+  it('sends nothing for a job id that exists', async () => {
+    const queue = await makeQueue();
+    const { client, count } = spyOnSqs();
+    const backend = open({ client });
+    const job = newJob({ queue, id: 'x', opts: { jobId: 'x' } });
+    expect(await backend.add(job)).toEqual({ id: 'x', created: true });
+    expect(await backend.add(job)).toEqual({ id: 'x', created: false });
+    expect(count('SendMessageBatchCommand')).toBe(1);
+  });
+
+  it('waits for the row of a job whose message came first', async () => {
+    const queue = await makeQueue();
+    const client = new DynamoDBClient(aws);
+    client.middlewareStack.add(
+      (next, context) => async (args) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, context['commandName'] === 'PutItemCommand' ? 600 : 0);
+        await promise;
+        return next(args);
+      },
+      { step: 'initialize' },
+    );
+    const slow = open({ tracking: { client, table: setup.table } });
+    const added = slow.add(newJob({ queue }));
+    expect(await claimOne({ backend: open(), queue })).toMatchObject({ stalled: false });
+    await added;
+  });
+
+  it('forgets a message that never gets a row', async () => {
+    const queue = await makeQueue();
+    const client = dynamoFailingOn(({ command }) => command === 'PutItemCommand');
+    const broken = open({ tracking: { client, table: setup.table } });
+    await expect(broken.add(newJob({ queue }))).rejects.toThrow('PutItemCommand failed');
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 90_000);
+    expect(await open().claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
+    vi.restoreAllMocks();
+    await expect.poll(() => jobsIn(queue)).toBe(0);
+  });
+
+  it('refuses to write the row when the message took too long to send', async () => {
+    const queue = await makeQueue();
+    const now = Date.now();
+    const { client } = spyOnSqs(() => {
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 40_000);
+      return false;
+    });
+    const job = newJob({ queue });
+    await expect(open({ client }).add(job)).rejects.toThrow('took too long to send');
+    vi.restoreAllMocks();
+    expect(await open().get(job)).toBeNull();
+  });
+
+  it('keeps the job when the claim got through but its answer was lost', async () => {
+    const queue = await makeQueue();
+    const client = new DynamoDBClient(aws);
+    let lost = false;
+    client.middlewareStack.add(
+      (next, context) => async (args) => {
+        const answer = await next(args);
+        if (context['commandName'] !== 'UpdateItemCommand' || lost) return answer;
+        lost = true;
+        return next(args);
+      },
+      { step: 'finalizeRequest' },
+    );
+    const backend = open({ tracking: { client, table: setup.table } });
+    await backend.add(newJob({ queue }));
+    const lease = await claimOne({ backend, queue });
+    expect(lease).toMatchObject({ stalled: false, job: { attemptsMade: 1 } });
+    expect(await backend.complete({ lease, result: 1 })).toBe(true);
+  });
+
+  it('completes a job whose message can not be deleted, and drops the message later', async () => {
+    const queue = await makeQueue();
+    const { client } = spyOnSqs(({ command }) => command === 'DeleteMessageBatchCommand');
+    const backend = open({ client });
+    const job = newJob({ queue });
+    await backend.add(job);
+    const lease = await claimOne({ backend, queue, leaseMs: 1_000 });
+    expect(await backend.complete({ lease, result: 1 })).toBe(true);
+    await expect(backend.claim({ queue, max: 1, leaseMs: 1_000 })).rejects.toThrow('failed');
+    const other = open();
+    await expect
+      .poll(async () => [await other.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)], {
+        timeout: 5_000,
+      })
+      .toEqual([[], 0]);
+    expect(await other.get(job)).toMatchObject({ state: 'completed' });
+  });
+
+  it('changes nothing for a worker that lost its row to another one', async () => {
+    const queue = await makeQueue();
+    const [slow, other] = [open(), open()];
+    const job = newJob({ queue });
+    await slow.add(job);
+    const lost = await claimOne({ backend: slow, queue, leaseMs: 1_000 });
+    await expect.poll(() => jobsIn(queue)).toBe(1);
+    const lease = await claimOne({ backend: other, queue });
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now - 10_000);
+    expect(await slow.complete({ lease: lost, result: 1 })).toBe(false);
+    vi.restoreAllMocks();
+    expect(await other.complete({ lease, result: 2 })).toBe(true);
+    expect(await other.get(job)).toMatchObject({ state: 'completed', result: 2 });
+  });
+
+  it('drops a message of an older version while a worker runs the job', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const job = newJob({ queue });
+    await backend.add(job);
+    const lease = await claimOne({ backend, queue });
+    const old = { kind: 'tracked', queue, id: job.id, runAt: 0, dedupeKey: 'old', version: 'old' };
+    await setup.sqs.send(
+      new SendMessageCommand({
+        ...{ QueueUrl: setup.options.jobsUrl(queue), MessageBody: JSON.stringify(old) },
+        ...{ MessageGroupId: 'old', MessageDeduplicationId: 'old' },
+      }),
+    );
+    await expect
+      .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)])
+      .toEqual([[], 1]);
+    expect(await backend.complete({ lease, result: 1 })).toBe(true);
+  });
+
+  it('keeps a job forever if asked, and stores its TTL in seconds', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const forever = newJob({ queue, opts: { keepCompletedMs: Number.MAX_SAFE_INTEGER } });
+    await backend.add(forever);
+    await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 });
+    expect(await backend.get(forever)).toMatchObject({ state: 'completed' });
+    const kept = newJob({ queue, opts: { keepCompletedMs: 60_000 } });
+    await backend.add(kept);
+    await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 });
+    const Key = { pk: `job#${queue}`, sk: kept.id };
+    const command = new GetCommand({ TableName: setup.table, Key });
+    const { Item } = await DynamoDBDocumentClient.from(setup.dynamo).send(command);
+    expect(Item?.[ttlAttribute]).toBe(Math.ceil(Item?.['expiresAtMs'] / 1_000));
+  });
+
+  it('keeps the jobs it claimed when another claim fails, and rejects when all fail', async () => {
+    const queue = await makeQueue();
+    const client = dynamoFailingOn(
+      ({ command, input }) => command === 'UpdateItemCommand' && input.includes('bad'),
+    );
+    const backend = open({ tracking: { client, table: setup.table } });
+    await Promise.all(['bad', 'good'].map((id) => backend.add(newJob({ queue, id }))));
+    const claimIds = async (): Promise<string[]> => {
+      const leases = await backend.claim({ queue, max: 2, leaseMs: LEASE_MS });
+      return leases.map(({ job }) => job.id);
+    };
+    await expect.poll(claimIds).toEqual(['good']);
+    await expect(claimIds()).rejects.toThrow('failed');
+  });
+});
+
+describe('errors and delays', () => {
+  it('rejects a claim when the SQS queue does not exist', async () => {
+    const claim = openLight().claim({ queue: 'missing', max: 1, leaseMs: LEASE_MS });
+    await expect(claim).rejects.toThrow('queue');
+  });
+
+  it('reports a message it can not read, or that belongs to the other mode', async () => {
+    const queue = await makeQueue();
+    const send = (MessageBody: string) =>
+      setup.sqs.send(
+        new SendMessageCommand({
+          ...{ QueueUrl: setup.options.jobsUrl(queue), MessageBody },
+          ...{ MessageGroupId: randomUUID(), MessageDeduplicationId: randomUUID() },
+        }),
+      );
+    const claim = (backend: Backend) => backend.claim({ queue, max: 1, leaseMs: 1_000 });
+    await send('nope');
+    await expect(claim(openLight())).rejects.toMatchObject({ code: 'KIQ_CORRUPT_JOB' });
+
+    const other = await makeQueue();
+    const both = { [queue]: other };
+    const jobsUrl = (name: string): string => setup.options.jobsUrl(both[name] ?? name);
+    await openLight({ jobsUrl }).add(newJob({ queue }));
+    await expect(claim(open({ jobsUrl }))).rejects.toThrow('is tracked here');
+    await open({ jobsUrl }).add(newJob({ queue }));
+    const light = openLight({ jobsUrl });
+    await expect
+      .poll(() => claim(light).then(() => '', String), { timeout: 5_000 })
+      .toContain('is not tracked here');
+  });
+
+  it('keeps receiving for a watcher when another one closes', async () => {
+    const queue = await makeQueue();
+    const backend = openLight();
+    const watchers = [backend.watch?.({ queue }), backend.watch?.({ queue })];
+    const waiting = watchers[1]?.wait({ max: 1, ms: 10_000, signal: new AbortController().signal });
+    await watchers[0]?.close();
+    await openLight().add(newJob({ queue }));
+    await waiting;
+    expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toHaveLength(1);
+    await watchers[1]?.close();
+  });
+
+  it('sends a job that is too far away around again', async () => {
+    const queue = await makeQueue();
+    const { client, count } = spyOnSqs();
+    const { delaysUrl } = (await setUpAws()).options;
+    const backend = openLight({ client, delaysUrl });
+    const early = newJob({ queue, opts: { delay: 3_600_000 } });
+    await setup.sqs.send(
+      new SendMessageCommand({
+        QueueUrl: delaysUrl,
+        MessageBody: JSON.stringify({
+          ...{ kind: 'light', queue, id: early.id, runAt: early.runAt, dedupeKey: 'x' },
+          job: { ...early, attemptsMade: 0, stalledCount: 0 },
+        }),
+      }),
+    );
+    expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
+    await expect.poll(() => count('DeleteMessageBatchCommand')).toBe(1);
+    expect(count('SendMessageBatchCommand')).toBe(1);
+    expect(await setup.messagesIn(delaysUrl)).toBe(1);
+  });
+
+  it('stops waiting at once when it is aborted, and closes with a receive open', async () => {
+    const watcher = open().watch({ queue: await makeQueue() });
+    const startedAt = Date.now();
+    expect(await watcher.wait({ max: 1, ms: 20_000, signal: AbortSignal.timeout(200) })).toBe(false);
+    await watcher.close();
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+});
+
+it('completes each of 300 jobs exactly once with 5 workers', async () => {
+  const queue = await makeQueue();
+  const runs = new Map<number, number>();
+  const kiqs = Array.from({ length: 5 }, () => createKiq({ backend: open() }));
+  const tasks = kiqs.map((kiq) =>
+    kiq.task('count', { queue }, async (n: number) => {
+      runs.set(n, (runs.get(n) ?? 0) + 1);
+    }),
+  );
+  const numbers = Array.from({ length: 300 }, (_, n) => n);
+  await Promise.all(numbers.map((n) => tasks[0]?.kiq(n)));
+  const workers = kiqs.map((kiq) => kiq.worker({ concurrency: 8 }));
+  await Promise.all(workers.map((worker) => worker.start()));
+  await expect
+    .poll(() => open().counts({ queue }), { timeout: 30_000, interval: 500 })
+    .toMatchObject({ completed: 300 });
+  await Promise.all(workers.map((worker) => worker.close()));
+  expect([...runs.keys()].toSorted((a, b) => a - b)).toEqual(numbers);
+  expect([...runs.values()].every((count) => count === 1)).toBe(true);
+});
+
+it.each([
+  ['bull', (name: string, kiq: Kiq) => new BullQueue(name, { kiq })],
+  ['bullmq', (name: string, kiq: Kiq) => new BullMqQueue(name, { kiq })],
+])('sends the jobs of addBulk in %s in one request', async (_, createQueue) => {
+  const name = await makeQueue();
+  const { client, count } = spyOnSqs();
+  const queue = createQueue(name, createKiq({ backend: openLight({ client }) }));
+  await queue.addBulk([1, 2, 3].map((data) => ({ name: 'a', data })));
+  await queue.close();
+  expect(count('SendMessageBatchCommand')).toBe(1);
+  expect(await jobsIn(name)).toBe(3);
+});

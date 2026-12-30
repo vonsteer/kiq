@@ -15,7 +15,7 @@ export async function takeRateLimit(args: {
   const endsAt = startsAt + windowMs;
   const command = new UpdateCommand({
     TableName: table,
-    Key: { pk: `rate#${key}#${startsAt}` },
+    Key: { pk: `rate#${key}`, sk: String(startsAt) },
     ConditionExpression: 'attribute_not_exists(#used) OR #used < :max',
     UpdateExpression: 'SET #ttl = :ttl ADD #used :one',
     ExpressionAttributeNames: { '#used': 'used', '#ttl': ttlAttribute },

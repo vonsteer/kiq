@@ -1,0 +1,68 @@
+import { decodeJob, parseJson, readNumber, readObject } from '../../codec.js';
+import { expiryOf } from '../../retention.js';
+import type { JobOptions, JobRecord, JobRef, NewJob } from '../../types.js';
+import { ttlAttribute } from './table.js';
+import type { Key } from './update.js';
+
+const MAX_ERROR_LENGTH = 10_000;
+let sequence = 0;
+
+export function jobKey({ queue, id }: JobRef): Key {
+  return { pk: `job#${queue}`, sk: id };
+}
+
+export function newItem({ job, version }: { job: NewJob; version: string }): Record<string, unknown> {
+  return {
+    ...job,
+    ...jobKey(job),
+    data: JSON.stringify(job.data),
+    state: job.runAt > Date.now() ? 'delayed' : 'waiting',
+    attemptsMade: 0,
+    stalledCount: 0,
+    version,
+    position: nextPosition(job.createdAt),
+  };
+}
+
+/** The row of a failed job from a queue that isn't tracked. */
+export function failedItem({ job, error }: { job: JobRecord; error: string }): Record<string, unknown> {
+  return {
+    ...job,
+    ...jobKey(job),
+    ...finishedFields({ opts: job.opts, outcome: { state: 'failed', error } }),
+    data: JSON.stringify(job.data),
+    position: nextPosition(job.createdAt),
+  };
+}
+
+export function finishedFields(args: {
+  opts: JobOptions;
+  outcome: { state: 'completed'; result: string } | { state: 'failed'; error: string };
+}): Record<string, unknown> & { expiresAtMs: number; finishedAt: number } {
+  const { opts, outcome } = args;
+  const finishedAt = Date.now();
+  const expiry = expiryOf({ opts, state: outcome.state, finishedAt });
+  const expiresAtMs = Math.min(expiry, Number.MAX_SAFE_INTEGER);
+  const stored = outcome.state === 'failed' ? { ...outcome, error: shorten(outcome.error) } : outcome;
+  return { ...stored, finishedAt, expiresAtMs, [ttlAttribute]: Math.ceil(expiresAtMs / 1_000) };
+}
+
+export function shorten(error: string): string {
+  return error.slice(0, MAX_ERROR_LENGTH);
+}
+
+export function decodeItem(raw: unknown): JobRecord {
+  const item = readObject(raw, 'item');
+  const result = item['result'] === undefined ? undefined : parseJson(item['result']);
+  return decodeJob({ ...item, data: parseJson(item['data']), result });
+}
+
+export function isExpired(raw: unknown): boolean {
+  const item = readObject(raw, 'item');
+  return item['expiresAtMs'] !== undefined && readNumber(item, 'expiresAtMs') <= Date.now();
+}
+
+function nextPosition(createdAt: number): string {
+  sequence += 1;
+  return [createdAt, sequence].map((value) => String(value).padStart(16, '0')).join('#');
+}

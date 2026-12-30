@@ -339,6 +339,7 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       const later = newJob({ queue, opts: { delay: 60_000 } });
       const sooner = newJob({ queue, opts: { delay: 30_000, priority: 5 } });
       const waiting = newJob({ queue, opts: { priority: 9 } });
+      if (!backend.nextRunAt) return;
       expect(await backend.nextRunAt({ queue })).toBe(Number.POSITIVE_INFINITY);
       await backend.add(later);
       expect(await backend.nextRunAt({ queue })).toBe(later.runAt);

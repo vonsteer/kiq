@@ -1,15 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { CreateQueueCommand, DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { Redis } from 'ioredis';
 import pg from 'pg';
-import { dynamoBackend, tableDefinition } from '../../src/backends/dynamodb/index.js';
 import { migrations, postgresBackend } from '../../src/backends/postgres/index.js';
 import { redisBackend } from '../../src/backends/redis/index.js';
+import { sqsBackend } from '../../src/backends/sqs/index.js';
 import { createKiq, type Kiq } from '../../src/kiq.js';
 import type { Backend } from '../../src/types.js';
-import { sqsWakeUp } from '../../src/wake-ups/sqs.js';
-import { aws, postgresUrl, redisUrl } from '../env.js';
+import { postgresUrl, redisUrl } from '../env.js';
+import { setUpAws } from '../sqs-setup.js';
 
 export interface OpenBackend {
   backend: Backend;
@@ -44,24 +42,10 @@ export async function openPostgres(): Promise<OpenBackend> {
   };
 }
 
-export async function openDynamo(): Promise<OpenBackend> {
-  const { client, table, close } = await openTable();
-  return { backend: dynamoBackend({ client, table }), close };
-}
-
 export async function openSqs(queue: string): Promise<OpenBackend> {
-  const { client: dynamo, table, close } = await openTable();
-  const sqs = new SQSClient(aws);
-  const queueUrl = (name: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${name}`;
-  await sqs.send(new CreateQueueCommand({ QueueName: queue }));
-  return {
-    backend: dynamoBackend({ client: dynamo, table, wakeUp: sqsWakeUp({ client: sqs, queueUrl }) }),
-    async close() {
-      await sqs.send(new DeleteQueueCommand({ QueueUrl: queueUrl(queue) }));
-      sqs.destroy();
-      await close();
-    },
-  };
+  const { options, createQueue, close } = await setUpAws();
+  await createQueue(queue);
+  return { backend: sqsBackend(options), close };
 }
 
 export async function removeKeys(prefix: string): Promise<void> {
@@ -84,20 +68,6 @@ export function startProcess(backend: Backend): { kiq: Kiq; kill(): void } {
     kiq: createKiq({ backend: connection, idleWait: { minMs: 50, maxMs: 50 } }),
     kill() {
       killed = true;
-    },
-  };
-}
-
-async function openTable(): Promise<{ client: DynamoDBClient; table: string; close(): Promise<void> }> {
-  const table = `kiq-diff-${randomUUID()}`;
-  const client = new DynamoDBClient(aws);
-  await client.send(new CreateTableCommand(tableDefinition(table)));
-  return {
-    client,
-    table,
-    async close() {
-      await client.send(new DeleteTableCommand({ TableName: table }));
-      client.destroy();
     },
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KiqUnsupportedError } from '../../src/errors.js';
-import { type BackendOpener, openDynamo, openPostgres, openSqs } from './backends.js';
+import { type BackendOpener, openPostgres, openSqs } from './backends.js';
 import { implementations, kiqOn } from './bullmq/implementations.js';
 import { runScenario, type Scenario } from './bullmq/run-scenario.js';
 import { scenarios } from './bullmq/scenarios/index.js';
@@ -14,7 +14,6 @@ import { compareTraces, type Trace } from './trace.js';
 
 const backends: { name: Comparison; open: BackendOpener; toleranceMs: number }[] = [
   { name: 'postgres', open: openPostgres, toleranceMs: 250 },
-  { name: 'dynamodb', open: openDynamo, toleranceMs: 250 },
   { name: 'sqs', open: openSqs, toleranceMs: 250 },
 ];
 

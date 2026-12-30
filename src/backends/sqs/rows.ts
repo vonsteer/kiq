@@ -1,0 +1,204 @@
+import { randomUUID } from 'node:crypto';
+import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DeleteCommand,
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  paginateQuery,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
+import { readObject, skipCorrupt } from '../../codec.js';
+import type { Backend, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
+import { decodeItem, failedItem, finishedFields, isExpired, jobKey, newItem, shorten } from './item.js';
+import type { Retry } from './mode.js';
+import { takeRateLimit } from './rate-limit.js';
+import { type Change, unlessRejected, updateInput } from './update.js';
+
+/** `missing` can also mean that `add` has not written the row yet. */
+export type RowClaim = Lease | 'missing' | 'outdated';
+
+/** One row per job. The version of a row names the only message that may run the job. */
+export interface Rows extends Pick<Backend, 'get' | 'list' | 'counts' | 'remove' | 'rateLimit'> {
+  add(args: { job: NewJob; version: string }): Promise<boolean>;
+  claim(args: JobRef & { version: string }): Promise<RowClaim>;
+  requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
+  complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
+  fail(args: { lease: Lease; error: string }): Promise<boolean>;
+  addFailed(args: { job: JobRecord; error: string }): Promise<void>;
+}
+
+const STATES: readonly JobState[] = ['waiting', 'delayed', 'active', 'completed', 'failed'];
+
+type Outcome = Parameters<typeof finishedFields>[0]['outcome'];
+
+export function createRows({ client, table }: { client: DynamoDBClient; table: string }): Rows {
+  const dynamo = DynamoDBDocumentClient.from(client, { marshallOptions: { removeUndefinedValues: true } });
+
+  async function read(ref: JobRef): Promise<unknown> {
+    const command = new GetCommand({ TableName: table, Key: jobKey(ref), ConsistentRead: true });
+    return (await dynamo.send(command)).Item;
+  }
+
+  async function apply(change: Change): Promise<unknown> {
+    const command = new UpdateCommand({ ...updateInput({ table, change }), ReturnValues: 'ALL_NEW' });
+    return (await unlessRejected(dynamo.send(command)))?.Attributes;
+  }
+
+  async function finish(lease: Lease, outcome: Outcome): Promise<boolean> {
+    const key = jobKey(lease.job);
+    const fields = finishedFields({ opts: lease.job.opts, outcome });
+    if (fields.expiresAtMs <= fields.finishedAt) return deleteHeld({ key, token: lease.token });
+    const expected = { token: lease.token };
+    return (await apply({ key, expected, set: fields, remove: ['token', 'version'] })) !== undefined;
+  }
+
+  async function deleteHeld({ key, token }: { key: Change['key']; token: string }): Promise<boolean> {
+    const command = new DeleteCommand({
+      TableName: table,
+      Key: key,
+      ConditionExpression: '#token = :token',
+      ExpressionAttributeNames: { '#token': 'token' },
+      ExpressionAttributeValues: { ':token': token },
+    });
+    return (await unlessRejected(dynamo.send(command))) !== null;
+  }
+
+  async function toLease(args: {
+    ref: JobRef;
+    row: unknown;
+    token: string;
+    stalled: boolean;
+  }): Promise<RowClaim> {
+    const { ref, row, token, stalled } = args;
+    try {
+      return { job: decodeItem(row), token, stalled };
+    } catch (error) {
+      const key = jobKey(ref);
+      const set = finishedFields({ opts: {}, outcome: { state: 'failed', error: String(error) } });
+      await apply({ key, expected: { token }, set, remove: ['token', 'version'] });
+      return 'outdated';
+    }
+  }
+
+  /** The message came back while the row was claimed, so the worker that had it is gone. */
+  async function takeOver(args: {
+    ref: JobRef;
+    row: unknown;
+    version: string;
+    token: string;
+  }): Promise<RowClaim> {
+    const { ref, row, version, token } = args;
+    const { token: holder } = readObject(row, 'item');
+    if (typeof holder !== 'string') return 'outdated';
+    if (holder === token) return toLease({ ref, row, token, stalled: false });
+    const taken = await apply({
+      key: jobKey(ref),
+      expected: { version, token: holder },
+      set: { token, startedAt: Date.now() },
+      add: { attemptsMade: 1, stalledCount: 1 },
+    });
+    return taken ? toLease({ ref, row: taken, token, stalled: true }) : 'outdated';
+  }
+
+  async function* rowsOf(query: {
+    queue: string;
+    ProjectionExpression?: string;
+  }): AsyncGenerator<Record<string, unknown>> {
+    const { queue, ...rest } = query;
+    const input = {
+      TableName: table,
+      ConsistentRead: true,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: { ':pk': jobKey({ queue, id: '' }).pk },
+      ...rest,
+      ...(rest.ProjectionExpression ? { ExpressionAttributeNames: { '#state': 'state' } } : {}),
+    };
+    for await (const { Items = [] } of paginateQuery({ client: dynamo }, input)) {
+      yield* Items.filter((item) => !isExpired(item));
+    }
+  }
+
+  return {
+    async add({ job, version }) {
+      const command = new PutCommand({
+        TableName: table,
+        Item: newItem({ job, version }),
+        ConditionExpression: 'attribute_not_exists(pk) OR expiresAtMs <= :now OR version = :version',
+        ExpressionAttributeValues: { ':now': Date.now(), ':version': version },
+      });
+      return (await unlessRejected(dynamo.send(command))) !== null;
+    },
+
+    async claim({ version, ...ref }) {
+      const token = randomUUID();
+      const claimed = await apply({
+        key: jobKey(ref),
+        expected: { version, token: undefined },
+        set: { state: 'active', token, startedAt: Date.now() },
+        add: { attemptsMade: 1 },
+      });
+      if (claimed) return toLease({ ref, row: claimed, token, stalled: false });
+      const row = await read(ref);
+      return row === undefined ? 'missing' : takeOver({ ref, row, version, token });
+    },
+
+    async requeue({ lease, version, retry }) {
+      const change =
+        retry === undefined
+          ? { set: { state: 'waiting', version }, add: { attemptsMade: -1 } }
+          : { set: { state: 'delayed', version, runAt: retry.runAt, error: shorten(retry.error) } };
+      const requeued = await apply({
+        key: jobKey(lease.job),
+        expected: { token: lease.token },
+        remove: ['token'],
+        ...change,
+      });
+      return requeued !== undefined;
+    },
+
+    complete: ({ lease, result }) => finish(lease, { state: 'completed', result: JSON.stringify(result) }),
+
+    fail: ({ lease, error }) => finish(lease, { state: 'failed', error }),
+
+    async addFailed(args) {
+      await dynamo.send(new PutCommand({ TableName: table, Item: failedItem(args) }));
+    },
+
+    async remove(ref) {
+      const command = new DeleteCommand({
+        TableName: table,
+        Key: jobKey(ref),
+        ConditionExpression: '#state IN (:waiting, :delayed)',
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: { ':waiting': 'waiting', ':delayed': 'delayed' },
+      });
+      return (await unlessRejected(dynamo.send(command))) !== null;
+    },
+
+    async get(ref) {
+      const row = await read(ref);
+      return row === undefined || isExpired(row) ? null : decodeItem(row);
+    },
+
+    async list({ queue, state, limit }) {
+      const found: Record<string, unknown>[] = [];
+      for await (const row of rowsOf({ queue })) if (row['state'] === state) found.push(row);
+      return found
+        .toSorted((a, b) => String(a['position']).localeCompare(String(b['position'])))
+        .flatMap((row) => skipCorrupt(() => decodeItem(row)))
+        .slice(0, limit);
+    },
+
+    async counts({ queue }) {
+      const counts: Record<JobState, number> = { waiting: 0, delayed: 0, active: 0, completed: 0, failed: 0 };
+      const ProjectionExpression = '#state, expiresAtMs';
+      for await (const row of rowsOf({ queue, ProjectionExpression })) {
+        for (const state of STATES) if (row['state'] === state) counts[state] += 1;
+      }
+      return counts;
+    },
+
+    rateLimit: (limit) => takeRateLimit({ dynamo, table, ...limit }),
+  };
+}

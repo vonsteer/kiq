@@ -4,7 +4,7 @@ import { createKiq, type Kiq } from '@vonsteer/kiq';
 import { expect, it, vi } from 'vitest';
 import { type Kind, soakBackend } from './soak/backends.ts';
 
-/** Fewer on DynamoDB, because the emulator reads the whole table for every query. */
+/** Fewer on SQS, because the emulator is slow. */
 const JOBS: Record<Kind, number> = { postgres: 10_000, sqs: 2_000 };
 const SENDERS = 50;
 

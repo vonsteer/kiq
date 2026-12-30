@@ -1,0 +1,67 @@
+import { randomUUID } from 'node:crypto';
+import { sleep } from '../../timers.js';
+import type { Lease } from '../../types.js';
+import type { Delivery } from './lane.js';
+import type { Mail } from './mail.js';
+import type { Mode } from './mode.js';
+import type { RowClaim, Rows } from './rows.js';
+
+const LOOK_AGAIN_MS = [50, 100, 200];
+const FRESH_MS = 1_000;
+const ADD_TIMEOUT_MS = 30_000;
+const FORGET_MS = 60_000;
+
+/**
+ * Keeps a row per job. `add` sends the message before it writes the row, so a crash in between leaves
+ * a message without a row, which workers drop, and never a row that no message will run.
+ */
+export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
+  async function claimRow({
+    message,
+    sentAt,
+  }: Delivery & { message: { version: string } }): Promise<RowClaim> {
+    let claimed = await rows.claim(message);
+    for (const ms of LOOK_AGAIN_MS) {
+      if (claimed !== 'missing' || Date.now() - sentAt > FRESH_MS) return claimed;
+      await sleep(ms);
+      claimed = await rows.claim(message);
+    }
+    return claimed;
+  }
+
+  return {
+    async add(job) {
+      const { queue, id, runAt } = job;
+      if (job.opts.jobId !== undefined && (await rows.get(job))) return { id, created: false };
+      const version = randomUUID();
+      const sentAt = Date.now();
+      await mail.send({ kind: 'tracked', queue, id, runAt, dedupeKey: version, version });
+      if (Date.now() - sentAt > ADD_TIMEOUT_MS) throw new Error(`job ${id} took too long to send`);
+      return { id, created: await rows.add({ job, version }) };
+    },
+
+    async open(delivery) {
+      const { message, receipt, receives, sentAt } = delivery;
+      if (message.kind !== 'tracked') throw new Error(`queue ${message.queue} is tracked here`);
+      const claimed = await claimRow({ ...delivery, message });
+      if (claimed === 'outdated' || (claimed === 'missing' && Date.now() - sentAt > FORGET_MS)) {
+        await mail.delete(receipt);
+        return null;
+      }
+      if (claimed !== 'missing') return claimed;
+      await mail.hide({ receipt, ms: Math.min(2 ** receives, 30) * 1_000 });
+      return null;
+    },
+
+    async requeue({ lease, dedupeKey, retry }) {
+      const { queue, id, runAt } = lease.job;
+      const version = randomUUID();
+      const next = { kind: 'tracked', queue, id, dedupeKey, version } as const;
+      await mail.send({ ...next, runAt: retry?.runAt ?? runAt });
+      return rows.requeue({ lease, version, retry });
+    },
+
+    complete: (args: { lease: Lease; result: unknown }) => rows.complete(args),
+    fail: (args) => rows.fail(args),
+  };
+}
