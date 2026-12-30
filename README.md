@@ -16,10 +16,10 @@ const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
 await sendEmail.kiq({ to: 'ada@example.com' });
 ```
 
-- **Typed from the handler.** `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
-- **Your storage, your clients.** kiq uses the `pg`, `ioredis` or AWS clients you pass in. It never reads credentials.
-- **Replaces Bull and BullMQ.** [Change the imports](#replace-bull-or-bullmq), NestJS modules included, and keep your processors.
-- **The usual job features.** Retries with backoff, delays, priorities, cron schedules, rate limits, time limits and graceful shutdown.
+- `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
+- You pass in your own `pg`, `ioredis` or AWS client, so kiq never reads credentials.
+- If you use Bull or BullMQ, you can [change the imports](#replace-bull-or-bullmq) and keep your processors. This works for the NestJS modules too.
+- It has retries with backoff, delays, priorities, cron schedules, rate limits, time limits and graceful shutdown.
 
 ## Quick start
 
@@ -57,7 +57,7 @@ await pool.end();
 ```
 
 > [!IMPORTANT]
-> **A job can run more than once.** If a worker dies or loses its lease, another worker runs the job again. Running a handler twice must do no harm. Bull and BullMQ have the same rule.
+> A job can run more than once. If a worker dies or loses its lease, another worker runs the job again, so write handlers that are safe to repeat. The same is true of Bull and BullMQ.
 
 ## Backends
 
@@ -88,7 +88,7 @@ A second send with the same `jobId` does nothing for as long as the job is kept:
 kiq.schedule(report, undefined, { name: 'daily-report', cron: '0 8 * * *', tz: 'America/Mexico_City' });
 ```
 
-Every worker process can run the same schedule, and each slot still becomes one job.
+You can add the same schedule in every worker process. kiq creates one job per slot.
 
 ### Rate limits
 

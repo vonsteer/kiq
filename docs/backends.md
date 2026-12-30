@@ -47,7 +47,7 @@ await client.send(
 In production, create the same table with Terraform or CDK: `tableDefinition` returns the keys and the three indexes. Without TTL, finished jobs are hidden but never deleted.
 
 - Each job state of a queue is one index partition. DynamoDB allows about 1,000 writes a second per partition, so split busier traffic over several queues.
-- A claim costs one query for every priority the queue has ever used. Use a handful of priorities, not thousands.
+- A claim costs one query for every priority the queue has ever used. Keep to a handful of priorities.
 
 ## SQS + DynamoDB
 
