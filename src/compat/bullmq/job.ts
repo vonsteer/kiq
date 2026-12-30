@@ -32,6 +32,7 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
   progress: Untyped = 0;
   returnvalue: ReturnType = trustTaskType<ReturnType>(null);
   failedReason?: string;
+  deduplicationId?: string;
   processedOn?: number;
   finishedOn?: number;
 
@@ -44,6 +45,7 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
     this.opts = job.opts;
     this.delay = job.opts.delay ?? 0;
     this.priority = job.opts.priority ?? 0;
+    if (job.opts.deduplication) this.deduplicationId = job.opts.deduplication.id;
   }
 
   static async fromId<D = Untyped, R = Untyped, N extends string = string>(

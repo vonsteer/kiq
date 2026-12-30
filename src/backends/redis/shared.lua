@@ -72,6 +72,21 @@ local function heldMember(id, token)
   return held[1] == token and held[2]
 end
 
+local function dedupeKey(dedupeId)
+  return base .. 'dedupe:' .. dedupeId
+end
+
+local function releaseDedupe(args)
+  local job = redis.call('HMGET', jobKey(args.id), 'dedupe', 'dedupeMs')
+  if not job[1] or (job[2] and not args.beforeItEnds) then
+    return
+  end
+  local key = dedupeKey(job[1])
+  if redis.call('GET', key) == args.id then
+    redis.call('DEL', key)
+  end
+end
+
 local function wake(channel)
   if channel ~= '' then
     redis.pcall('PUBLISH', channel, '')

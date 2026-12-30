@@ -133,13 +133,37 @@ it.each([-1, 1.5, Number.NaN])('refuses to keep %d finished jobs', async (count)
   await expect(task.kiq(undefined, { keepFailedCount: count })).rejects.toThrow('keepFailedCount must be');
 });
 
+it('returns the handle of the job that holds the deduplication id', async () => {
+  const kiq = testKiq();
+  const task = kiq.task('t', { deduplication: { id: 'only-one' } }, async (name: string) => name);
+  const first = await task.kiq('first');
+  const second = await task.kiq('second');
+  expect(second.id).toBe(first.id);
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(50);
+  expect(await second.result()).toBe('first');
+  expect((await task.kiq('third')).id).not.toBe(first.id);
+  await worker.close();
+});
+
+it.each([
+  [{ id: '' }, 'deduplication.id must be a text'],
+  [{ id: 'x', ttlMs: 0 }, 'deduplication.ttlMs must be more than 0, got 0'],
+  [{ id: 'x', ttlMs: Number.POSITIVE_INFINITY }, 'deduplication.ttlMs must be more than 0'],
+])('refuses the deduplication %o', async (deduplication, message) => {
+  const task = testKiq().task('t', async () => {});
+  await expect(task.kiq(undefined, { deduplication })).rejects.toThrow(message);
+});
+
 it('refuses options the backend cannot honour', async () => {
-  const kiq = testKiq({ backend: backendWith({ priority: false, maxDelayMs: 1_000 }) });
-  const task = kiq.task('t', async () => {});
+  const backend = backendWith({ priority: false, maxDelayMs: 1_000, deduplication: false });
+  const task = testKiq({ backend }).task('t', async () => {});
   await expect(task.kiq(undefined, { priority: 1 })).rejects.toThrow(
     'priority is not supported by the memory',
   );
   await expect(task.kiq(undefined, { delay: 1_001 })).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+  await expect(task.kiq(undefined, { deduplication: { id: 'x' } })).rejects.toThrow('deduplication is not');
 });
 
 it('resolves, rejects or times out while waiting for a result', async () => {

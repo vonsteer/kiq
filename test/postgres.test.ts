@@ -58,6 +58,42 @@ it('lets one of many concurrent adds replace an expired job', async () => {
   expect(added.filter(({ created }) => created)).toHaveLength(1);
 });
 
+it('frees the deduplication id of a job whose row is gone', async () => {
+  const queue = randomUUID();
+  const opts = { deduplication: { id: 'x' } };
+  await backend.add(newJob({ queue, id: 'gone', opts }));
+  await pool.query(`DELETE FROM ${schema}.jobs WHERE queue = $1`, [queue]);
+  expect(await backend.add(newJob({ queue, id: 'next', opts }))).toEqual({ id: 'next', created: true });
+});
+
+it('deletes the rows of deduplication ids when their jobs finish', async () => {
+  const queue = randomUUID();
+  await backend.add(newJob({ queue, opts: { deduplication: { id: 'ends', ttlMs: 1 } } }));
+  await backend.add(newJob({ queue, opts: { deduplication: { id: 'held' } } }));
+  const leases = await claimJobs({ backend, queue, count: 2 });
+  await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+  const { rows } = await pool.query(`SELECT key FROM ${schema}.deduplications WHERE queue = $1`, [queue]);
+  expect(rows).toEqual([]);
+});
+
+it('completes a job whose deduplication id can not be freed, and frees the id later', async () => {
+  const queue = randomUUID();
+  const opts = { deduplication: { id: 'x' } };
+  const query = async (text: string, values: unknown[]) => {
+    if (/DELETE FROM .*deduplications/.test(text)) throw new Error('refused');
+    return pool.query(text, values);
+  };
+  const broken = new Proxy(pool, {
+    get: (target, key) => (key === 'query' ? query : Reflect.get(target, key)),
+  });
+  await backend.add(newJob({ queue, opts }));
+  const [lease] = await claimJobs({ backend, queue, count: 1 });
+  if (!lease) throw new Error('nothing was claimed');
+  const unlucky = postgresBackend({ pool: broken, schema, wakeUp: false });
+  expect(await unlucky.complete({ lease, result: null })).toBe(true);
+  expect(await backend.add(newJob({ queue, opts }))).toMatchObject({ created: true });
+});
+
 it('deletes expired jobs and closed rate limit windows while claiming', async () => {
   const queue = randomUUID();
   await backend.add(newJob({ queue, opts: { keepFailedMs: 0 } }));
@@ -230,6 +266,25 @@ describe('inTransaction', () => {
       'delayed',
       null,
     ]);
+  });
+
+  it('holds a deduplication id from the add until the rollback, or until the job finishes', async () => {
+    const task = orders.task('dedupe', { queue: randomUUID(), deduplication: { id: 'x' } }, async () => {});
+    const lost = await transact('ROLLBACK', () => task.kiq());
+    const added = Promise.withResolvers<void>();
+    const [first, second] = await Promise.all([
+      transact('COMMIT', async () => {
+        const handle = await task.kiq();
+        added.resolve();
+        await sleep(200);
+        return handle;
+      }),
+      added.promise.then(() => task.kiq()),
+    ]);
+    expect(first.id).not.toBe(lost.id);
+    expect(second.id).toBe(first.id);
+    await transact('ROLLBACK', () => first.cancel());
+    expect((await task.kiq()).id).toBe(first.id);
   });
 
   it('uses the pool again for work that outlives the function', async () => {

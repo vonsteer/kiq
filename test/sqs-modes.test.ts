@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
 import { Queue as BullQueue } from '../src/compat/bull/index.js';
@@ -213,6 +213,8 @@ describe('a light queue', () => {
     const unsupported = { code: 'KIQ_UNSUPPORTED' };
     await expect(backend.get(job)).rejects.toMatchObject(unsupported);
     await expect(backend.remove(job)).rejects.toMatchObject(unsupported);
+    const deduplicated = newJob({ queue, opts: { deduplication: { id: 'x' } } });
+    await expect(backend.add(deduplicated)).rejects.toMatchObject(unsupported);
     await expect(backend.counts({ queue })).rejects.toMatchObject(unsupported);
     await expect(backend.list({ queue, state: 'waiting', limit: 5 })).rejects.toMatchObject(unsupported);
     const alone = openLight();
@@ -360,6 +362,79 @@ describe('a tracked queue', () => {
     expect(await backend.add(job)).toEqual({ id: 'x', created: true });
     expect(await backend.add(job)).toEqual({ id: 'x', created: false });
     expect(count('SendMessageBatchCommand')).toBe(1);
+  });
+
+  it('frees the deduplication id of a job whose row is gone', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const opts = { deduplication: { id: 'x' } };
+    await backend.add(newJob({ queue, id: 'gone', opts }));
+    const Key = { pk: `job#${queue}`, sk: 'gone' };
+    await DynamoDBDocumentClient.from(setup.dynamo).send(new DeleteCommand({ TableName: setup.table, Key }));
+    expect(await backend.add(newJob({ queue, id: 'next', opts }))).toEqual({ id: 'next', created: true });
+  });
+
+  it('adds nothing when the same job id came in while it sent the message', async () => {
+    const queue = await makeQueue();
+    const opts = { jobId: 'same', deduplication: { id: 'x' } };
+    const first = newJob({ queue, id: 'same', data: 'first', opts: { jobId: 'same' } });
+    const client = dynamoWaiting(async (command) => {
+      if (command === 'TransactWriteItemsCommand') await open().add(first);
+    });
+    const slow = open({ tracking: { client, table: setup.table } });
+    expect(await slow.add(newJob({ queue, id: 'same', opts }))).toEqual({ id: 'same', created: false });
+    expect(await slow.get({ queue, id: 'same' })).toMatchObject({ data: 'first' });
+  });
+
+  it('completes a job whose deduplication id can not be freed, and frees the id later', async () => {
+    const queue = await makeQueue();
+    const client = dynamoFailingOn(({ command }) => command === 'DeleteItemCommand');
+    const backend = open({ tracking: { client, table: setup.table } });
+    const opts = { deduplication: { id: 'x' } };
+    await backend.add(newJob({ queue, opts }));
+    expect(await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 })).toBe(true);
+    expect(await backend.add(newJob({ queue, opts }))).toMatchObject({ created: true });
+  });
+
+  it('waits for other transactions on its rows, but not forever', async () => {
+    const queue = await makeQueue();
+    const conflict = Object.assign(new Error('conflict'), { name: 'TransactionConflictException' });
+    const cancelled = Object.assign(new Error('cancelled'), {
+      CancellationReasons: [{ Code: 'None' }, { Code: 'TransactionConflict' }],
+    });
+    let failures = 0;
+    const failOnce = (count: number, error: Error) =>
+      failures++ < count ? Promise.reject(error) : undefined;
+    const clientFor = (count: number) =>
+      dynamoWaiting((command) => {
+        if (command === 'TransactWriteItemsCommand') return failOnce(count, cancelled);
+        return command === 'UpdateItemCommand' ? failOnce(count, conflict) : undefined;
+      });
+    const job = newJob({ queue, opts: { deduplication: { id: 'x' } } });
+
+    const never = open({ tracking: { client: clientFor(100), table: setup.table } });
+    await expect(never.add(job)).rejects.toThrow('cancelled');
+    await expect(never.setPaused({ queue, paused: true })).rejects.toThrow('conflict');
+    failures = 0;
+    const backend = open({ tracking: { client: clientFor(1), table: setup.table } });
+    expect(await backend.add(job)).toMatchObject({ created: true });
+    failures = 0;
+    const lease = await claimOne({ backend, queue });
+    expect(lease.job.id).toBe(job.id);
+  });
+
+  it('rejects a job that DynamoDB refuses', async () => {
+    const queue = await makeQueue();
+    const refused = (error: Error) => {
+      const client = dynamoWaiting((command) =>
+        command === 'TransactWriteItemsCommand' ? Promise.reject(error) : undefined,
+      );
+      const backend = open({ tracking: { client, table: setup.table } });
+      return backend.add(newJob({ queue, opts: { deduplication: { id: 'x' } } }));
+    };
+    await expect(refused(new Error('no access'))).rejects.toThrow('no access');
+    const tooBig = { CancellationReasons: [{ Code: 'ValidationError' }, { Code: 'None' }] };
+    await expect(refused(Object.assign(new Error('too big'), tooBig))).rejects.toThrow('too big');
   });
 
   it('sends a job again when its message did not get through the first time', async () => {

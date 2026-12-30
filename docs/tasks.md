@@ -27,6 +27,7 @@ const handle = await resize.kiq({ url, width: 200 }, { delay: 60_000 });
 | -------------------- | -------- | --------------------------------------------------------------------- |
 | `delay`              | 0        | Waits this many ms before the first attempt                           |
 | `jobId`              | Random   | Does nothing if a job with this id is still kept                      |
+| `deduplication`      | None     | `{ id, ttlMs }`, for [one job at a time](#send-a-job-only-once)       |
 | `priority`           | 0        | A lower number runs first                                             |
 | `attempts`           | 1        | How often the job may run, the first time included                    |
 | `backoff`            | None     | How long to wait [between attempts](retries.md)                       |
@@ -62,6 +63,28 @@ await sendEmail.kiq({ to }, { jobId: 'welcome:42' });
 ```
 
 A second send with the same `jobId` does nothing for as long as the first job is kept.
+
+To send a job again after it finishes, but never two at the same time, use `deduplication`:
+
+```ts
+const refresh = kiq.task('refresh', { deduplication: { id: 'refresh' } }, refreshReports);
+
+const first = await refresh.kiq({ full: true });
+const second = await refresh.kiq({ full: true }); // same id as `first`, nothing is added
+```
+
+The id belongs to the queue. While a job holds it, a send with the same id adds nothing and returns the handle of that job. Without `ttlMs`, the job holds the id until it completes, fails or is removed.
+
+With `ttlMs`, the job holds the id for that time after you send it, also when it finishes sooner. After that time the id is free, even if the job still runs:
+
+```ts
+await alertTeam.kiq({ host }, { deduplication: { id: `down:${host}`, ttlMs: 60_000 } });
+```
+
+- `handle.cancel()` frees the id at once.
+- A failed job that you run again takes its id back, unless another job holds it by then. In that case both run.
+- In an open [Postgres transaction](#send-inside-a-transaction), other sends with the same id wait until you commit or roll back.
+- On SQS this needs [tracking](backends.md#choose-what-to-track).
 
 ## Follow a job
 

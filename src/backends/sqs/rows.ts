@@ -10,7 +10,8 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { readObject, skipCorrupt } from '../../codec.js';
 import type { Backend, JobChange, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
-import { decodeItem, failedItem, finishedFields, isExpired, jobKey, newItem, shorten } from './item.js';
+import { createDedupeRows, type DedupeRows } from './dedupe.js';
+import { addInput, decodeItem, failedItem, finishedFields, isExpired, jobKey, shorten } from './item.js';
 import type { Retry } from './mode.js';
 import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
@@ -24,6 +25,7 @@ export type RowClaim = Lease | 'missing' | 'outdated';
 
 /** One row per job. The version of a row names the only message that may run the job. */
 export interface Rows extends Pick<Backend, RowMethod> {
+  readonly dedupe: DedupeRows;
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
   requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
@@ -42,6 +44,7 @@ type Outcome = Parameters<typeof finishedFields>[0]['outcome'];
 
 export function createRows({ client, table }: { client: DynamoDBClient; table: string }): Rows {
   const dynamo = DynamoDBDocumentClient.from(client, { marshallOptions: { removeUndefinedValues: true } });
+  const dedupe = createDedupeRows({ dynamo, table });
 
   async function read(ref: JobRef): Promise<unknown> {
     const command = new GetCommand({ TableName: table, Key: jobKey(ref), ConsistentRead: true });
@@ -50,7 +53,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
 
   async function apply(change: Change): Promise<unknown> {
     const command = new UpdateCommand({ ...updateInput({ table, change }), ReturnValues: 'ALL_NEW' });
-    return (await unlessRejected(dynamo.send(command)))?.Attributes;
+    return (await unlessRejected(() => dynamo.send(command)))?.Attributes;
   }
 
   async function finish(lease: Lease, outcome: Outcome): Promise<boolean> {
@@ -69,10 +72,10 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       ExpressionAttributeNames: { '#token': 'token' },
       ExpressionAttributeValues: { ':token': token },
     });
-    return (await unlessRejected(dynamo.send(command))) !== null;
+    return (await unlessRejected(() => dynamo.send(command))) !== null;
   }
 
-  async function removeIn(ref: JobRef, states: readonly JobState[]): Promise<boolean> {
+  async function removeIn(ref: JobRef, states: readonly JobState[]): Promise<unknown> {
     const values = states.map((state) => [`:${state}`, state]);
     const command = new DeleteCommand({
       TableName: table,
@@ -80,8 +83,9 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       ConditionExpression: `#state IN (${values.map(([name]) => name).join(', ')})`,
       ExpressionAttributeNames: { '#state': 'state' },
       ExpressionAttributeValues: Object.fromEntries(values),
+      ReturnValues: 'ALL_OLD',
     });
-    return (await unlessRejected(dynamo.send(command))) !== null;
+    return (await unlessRejected(() => dynamo.send(command)))?.Attributes;
   }
 
   async function toLease(args: {
@@ -140,14 +144,11 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
   }
 
   return {
+    dedupe,
+
     async add({ job, version }) {
-      const command = new PutCommand({
-        TableName: table,
-        Item: newItem({ job, version }),
-        ConditionExpression: 'attribute_not_exists(pk) OR expiresAtMs <= :now OR version = :version',
-        ExpressionAttributeValues: { ':now': Date.now(), ':version': version },
-      });
-      return (await unlessRejected(dynamo.send(command))) !== null;
+      const command = new PutCommand(addInput({ table, job, version }));
+      return (await unlessRejected(() => dynamo.send(command))) !== null;
     },
 
     async claim({ version, ...ref }) {
@@ -192,9 +193,14 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       await dynamo.send(new PutCommand({ TableName: table, Item: failedItem(args) }));
     },
 
-    remove: (ref) => removeIn(ref, ['waiting', 'delayed']),
+    async remove(ref) {
+      const row = await removeIn(ref, ['waiting', 'delayed']);
+      if (row === undefined) return false;
+      for (const job of skipCorrupt(() => decodeItem(row))) await dedupe.release(job);
+      return true;
+    },
 
-    removeFailed: (ref) => removeIn(ref, ['failed']),
+    removeFailed: async (ref) => (await removeIn(ref, ['failed'])) !== undefined,
 
     async runNow({ version, ...ref }) {
       const row = await read(ref);

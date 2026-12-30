@@ -2,6 +2,7 @@ import { KiqCorruptJobError } from './errors.js';
 import type {
   Backoff,
   CustomBackoff,
+  Deduplication,
   JobOptions,
   JobProgress,
   JobRecord,
@@ -136,7 +137,16 @@ function decodeOptions(value: unknown): JobOptions {
   }
   if (!isMissing(fields, 'jobId')) opts.jobId = readString(fields, 'jobId');
   if (!isMissing(fields, 'backoff')) opts.backoff = decodeBackoff(fields['backoff']);
+  if (!isMissing(fields, 'deduplication')) {
+    opts.deduplication = decodeDeduplication(fields['deduplication']);
+  }
   return opts;
+}
+
+export function decodeDeduplication(value: unknown): Deduplication {
+  const fields = readObject(value, 'deduplication');
+  const ttl = isMissing(fields, 'ttlMs') ? {} : { ttlMs: readNumber(fields, 'ttlMs') };
+  return { id: readString(fields, 'id'), ...ttl };
 }
 
 function decodeBackoff(value: unknown): Backoff {

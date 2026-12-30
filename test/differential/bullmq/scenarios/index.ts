@@ -2,6 +2,7 @@ import type { Scenario } from '../run-scenario.js';
 import { concurrency } from './concurrency.js';
 import { customBackoff } from './custom-backoff.js';
 import { dedupe } from './dedupe.js';
+import { deduplication } from './deduplication.js';
 import { delayed } from './delayed.js';
 import { exponentialBackoff } from './exponential-backoff.js';
 import { fifo } from './fifo.js';
@@ -27,6 +28,7 @@ export const scenarios: Scenario[] = [
   priority,
   delayed,
   dedupe,
+  deduplication,
   removeOnComplete,
   removeByCount,
   fixedBackoff,

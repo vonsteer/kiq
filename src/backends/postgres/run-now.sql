@@ -9,4 +9,5 @@ UPDATE kiq.jobs SET
 WHERE queue = $1
   AND id = $2
   AND state IN ('waiting', 'delayed', 'failed')
-  AND (expires_at IS NULL OR expires_at > $3);
+  AND (expires_at IS NULL OR expires_at > $3)
+RETURNING opts -> 'deduplication' AS deduplication, created_at;

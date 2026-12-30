@@ -16,7 +16,7 @@ Features marked "No" without a link to an issue aren't planned. If you need one,
 | Custom backoff function                         | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bull/scenarios/custom-backoff.ts), [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/custom-backoff.ts)       | [`backoffDelay`](retries.md#your-own-backoff) in kiq     |
 | `UnrecoverableError`                            | No               | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/unrecoverable.ts)                                                                                                              |                                                          |
 | `jobId` dedupe                                  | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/dedupe.ts)                                                                                                                     |                                                          |
-| `deduplication` option                          | No               | Yes                 | No                |                                                                                                                                                                                                                    | [Planned](https://github.com/vonsteer/kiq/issues/16)     |
+| `deduplication` option                          | No               | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/deduplication.ts)                                                                                                              | Only `id` and `ttl`                                      |
 | `removeOnComplete`, `removeOnFail` as a boolean | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/remove-on-complete.ts)                                                                                                         |                                                          |
 | ... as `{ age }`                                | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/compat-bullmq.test.ts)                                                                                                                                       |                                                          |
 | ... as a count                                  | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bull/scenarios/remove-by-count.ts), [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/remove-by-count.ts)     | Not on SQS                                               |
@@ -67,6 +67,7 @@ These differences don't throw, so read them before you migrate.
 
 - An `every` scheduler first runs at the next multiple of `every`. BullMQ runs the first job at once.
 - `job.delay` of a job that waits for a custom backoff is the time left. BullMQ shows the whole wait.
+- A failed job that you retry holds its deduplication id again, if no other job took it. In BullMQ the id stays free.
 
 ### On some backends
 
@@ -74,7 +75,7 @@ These differences don't throw, so read them before you migrate.
 - On SQS, rate limit windows follow the clock, so the first one can be shorter. A job over the limit goes to the back of the queue.
 - On SQS, `removeOnComplete` and `removeOnFail` ignore a count above 0. Their `age` works.
 - On SQS, `addBulk` sends its jobs at the same time. If one of them can't be sent, the others still are.
-- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs. Without a table at all, a queue can't be paused either, but a worker can.
+- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs, and refuse `deduplication`. Without a table at all, a queue can't be paused either, but a worker can.
 
 ## Options without effect
 

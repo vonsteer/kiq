@@ -3,6 +3,7 @@ import { createBell } from '../bell.js';
 import { skipCorrupt } from '../codec.js';
 import { expiryOf, keepCountOf } from '../retention.js';
 import type { Backend, JobRef, JobState, JobStatus, Lease } from '../types.js';
+import { createMemoryDedupe } from './memory-dedupe.js';
 import {
   byAge,
   byClaimOrder,
@@ -24,6 +25,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
   const entries = options.entries ?? new Map<string, MemoryEntry>();
   const windows = new Map<string, { endsAt: number; used: number }>();
   const paused = new Set<string>();
+  const dedupe = createMemoryDedupe(now);
   const bell = createBell();
   let sequence = 0;
 
@@ -91,17 +93,21 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
+      deduplication: true,
     },
 
     async add(job) {
-      if (find(job)) return { id: job.id, created: false };
-      entries.set(memoryKey(job), {
+      const existing = find(job) ? job.id : dedupe.holderOf(job);
+      if (existing !== undefined) return { id: existing, created: false };
+      const entry: MemoryEntry = {
         job: { ...JSON.parse(JSON.stringify(job)), attemptsMade: 0, stalledCount: 0 },
         status: { state: job.runAt > now() ? 'delayed' : 'waiting' },
         sequence: sequence++,
         leaseUntil: 0,
         expiresAt: Number.POSITIVE_INFINITY,
-      });
+      };
+      entries.set(memoryKey(job), entry);
+      dedupe.hold(entry);
       await bell.ring(job);
       return { id: job.id, created: true };
     },
@@ -156,6 +162,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
     async remove(ref) {
       const entry = find(ref);
       if (!entry || !isPending(entry)) return false;
+      dedupe.release(entry);
       return entries.delete(memoryKey(ref));
     },
 

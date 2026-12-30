@@ -117,6 +117,121 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(await backend.add({ ...job, queue: other })).toEqual({ id: 'same', created: true });
     });
 
+    it('2b. returns the unfinished job that holds the deduplication id, or rejects', async () => {
+      const queue = await makeQueue();
+      const opts = { deduplication: { id: 'x' } };
+      if (!backend.capabilities.deduplication) {
+        const job = { queue, name: 'test', data: null, opts };
+        await expect(createKiq({ backend }).add(job)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+        return;
+      }
+      const isHeld = async () =>
+        expect(await backend.add(newJob({ queue, id: 'b', opts }))).toEqual({ id: 'a', created: false });
+      expect(await backend.add(newJob({ queue, id: 'a', opts }))).toEqual({ id: 'a', created: true });
+      await isHeld();
+      const first = await claimOne({ backend, queue });
+      await isHeld();
+      await backend.retry({ lease: first, error: 'boom', runAt: Date.now() + 100 });
+      await isHeld();
+      expect(await backend.get({ queue, id: 'b' })).toBeNull();
+      expect(await backend.counts({ queue })).toMatchObject({ waiting: 0, delayed: 1 });
+
+      const other = { ...opts, deduplication: { id: 'y' } };
+      expect(await backend.add(newJob({ queue, id: 'c', opts: other }))).toMatchObject({ created: true });
+      const elsewhere = newJob({ queue: await makeQueue(), id: 'b', opts });
+      expect(await backend.add(elsewhere)).toEqual({ id: 'b', created: true });
+    });
+
+    it('2c. frees the deduplication id when the job completes, fails or is removed', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { deduplication: { id: 'x' } };
+      await finishJob({ backend, queue, id: 'completed', opts });
+      await finishJob({ backend, queue, id: 'forgotten', opts: { ...opts, keepCompletedMs: 0 } });
+      await finishJob({ backend, queue, id: 'failed', opts, error: 'boom' });
+      for (const id of ['removed', 'last']) {
+        expect(await backend.add(newJob({ queue, id, opts }))).toEqual({ id, created: true });
+        expect(await backend.remove({ queue, id })).toBe(true);
+      }
+    });
+
+    it('2d. holds the deduplication id for ttlMs, unless the job is removed', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { keepCompletedMs: 0, deduplication: { id: 'x', ttlMs: 1_500 } };
+      const add = (id: string) => backend.add(newJob({ queue, id, opts }));
+      await add('removed');
+      await backend.remove({ queue, id: 'removed' });
+      const startedAt = Date.now();
+      await finishJob({ backend, queue, id: 'a', opts });
+      expect(await add('b')).toEqual({ id: 'a', created: false });
+      await expect.poll(() => add('b'), { timeout: DEADLINE }).toEqual({ id: 'b', created: true });
+      expect(Date.now() - startedAt).toBeGreaterThan(1_400);
+      expect(await add('c')).toEqual({ id: 'b', created: false });
+    });
+
+    it('2e. leaves the deduplication id alone when the job itself exists', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { jobId: 'same', deduplication: { id: 'x' } };
+      const plain = newJob({ queue, id: 'same', opts: { jobId: 'same', keepCompletedMs: 0 } });
+      await backend.add(plain);
+      expect(await backend.add({ ...plain, opts })).toEqual({ id: 'same', created: false });
+      await backend.remove(plain);
+      await finishJob({ backend, queue, id: 'same', opts: { ...opts, keepCompletedMs: 0 } });
+      await backend.add(plain);
+      const next = newJob({ queue, id: 'next', opts: { deduplication: { id: 'x' } } });
+      expect(await backend.add(next)).toEqual({ id: 'next', created: true });
+    });
+
+    it('2f. holds the deduplication id again when a failed job runs again, if it is free', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { deduplication: { id: 'x' } };
+      const add = (id: string) => backend.add(newJob({ queue, id, opts }));
+      await finishJob({ backend, queue, id: 'a', opts, error: 'boom' });
+      expect(await backend.runNow({ queue, id: 'a' })).toBe(true);
+      expect(await add('b')).toEqual({ id: 'a', created: false });
+      const lease = await claimOne({ backend, queue });
+      await backend.fail({ lease, error: 'boom' });
+      expect(await add('b')).toEqual({ id: 'b', created: true });
+      expect(await backend.runNow({ queue, id: 'a' })).toBe(true);
+      expect(await add('c')).toEqual({ id: 'b', created: false });
+      expect(await backend.remove({ queue, id: 'a' })).toBe(true);
+      expect(await add('c')).toEqual({ id: 'b', created: false });
+    });
+
+    it('2g. does not hold the deduplication id again once ttlMs is over', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { deduplication: { id: 'x', ttlMs: 1 } };
+      await finishJob({ backend, queue, id: 'a', opts, error: 'boom' });
+      expect(await backend.runNow({ queue, id: 'a' })).toBe(true);
+      const add = () => backend.add(newJob({ queue, id: 'b', opts: { deduplication: { id: 'x' } } }));
+      await expect.poll(add, { timeout: DEADLINE }).toEqual({ id: 'b', created: true });
+    });
+
+    it('2h. makes one job when many are added at once with a deduplication id', async () => {
+      if (!backend.capabilities.deduplication) return;
+      const queue = await makeQueue();
+      const opts = { deduplication: { id: 'x' } };
+      for (const round of ['first', 'second']) {
+        const results = await Promise.all(
+          Array.from({ length: 20 }, (_, index) => {
+            const process = index % 2 === 0 ? backend : (setup.otherProcess ?? backend);
+            return process.add(newJob({ queue, id: `${round}-${index}`, opts }));
+          }),
+        );
+        const created = results.filter((result) => result.created);
+        expect(created).toHaveLength(1);
+        expect(new Set(results.map(({ id }) => id))).toEqual(new Set([created[0]?.id]));
+        const lease = await claimOne({ backend, queue });
+        expect(lease.job.id).toBe(created[0]?.id);
+        await backend.complete({ lease, result: null });
+      }
+      expect(await backend.counts({ queue })).toMatchObject({ waiting: 0, completed: 2 });
+    });
+
     it('3. claims a delayed job only once it is due', async () => {
       const queue = await makeQueue();
       const job = newJob({ queue, opts: { delay: 1_500 } });

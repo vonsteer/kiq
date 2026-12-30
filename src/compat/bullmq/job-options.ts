@@ -1,4 +1,4 @@
-import type { BackendCapabilities, Backoff, JobOptions } from '../../types.js';
+import type { BackendCapabilities, Backoff, Deduplication, JobOptions } from '../../types.js';
 import { fromKiqBackoff, isBuiltIn, toCustomBackoff } from '../custom-backoff.js';
 import { KEEP_KEYS, type KeepJobs, type RemoveOption, toKeepOptions, toRemoveOption } from '../keep-jobs.js';
 import { checkedJobId } from './job-id.js';
@@ -10,6 +10,12 @@ export interface BackoffOptions {
   delay?: number;
   /** Between 0 and 1: the largest share of the delay to take off at random. */
   jitter?: number;
+}
+
+export interface DeduplicationOptions {
+  id: string;
+  /** Milliseconds. If left out, the id is free again when the job finishes. */
+  ttl?: number;
 }
 
 export type { KeepJobs };
@@ -25,6 +31,7 @@ export interface JobsOptions {
   priority?: number;
   removeOnComplete?: RemoveOption;
   removeOnFail?: RemoveOption;
+  deduplication?: DeduplicationOptions;
 }
 
 export type DefaultJobOptions = Omit<JobsOptions, 'jobId'>;
@@ -38,12 +45,13 @@ const SUPPORTED: readonly (keyof JobsOptions)[] = [
   'priority',
   'removeOnComplete',
   'removeOnFail',
+  'deduplication',
 ];
 const PRIORITY_LIMIT = 2 ** 21 - 1;
 
 export function toKiqOptions(opts: JobsOptions, capabilities: BackendCapabilities): JobOptions {
   assertSupportedKeys({ given: opts, supported: SUPPORTED });
-  const { jobId, delay, attempts, backoff, priority, removeOnComplete, removeOnFail } = opts;
+  const { jobId, delay, attempts, backoff, priority, removeOnComplete, removeOnFail, deduplication } = opts;
   assertKeepKeys('removeOnComplete', removeOnComplete);
   assertKeepKeys('removeOnFail', removeOnFail);
   const converted: JobOptions = {
@@ -54,16 +62,21 @@ export function toKiqOptions(opts: JobsOptions, capabilities: BackendCapabilitie
   if (delay !== undefined) converted.delay = delay;
   if (backoff !== undefined) converted.backoff = toKiqBackoff(backoff);
   if (priority !== undefined) converted.priority = checkedPriority(priority);
+  if (deduplication) converted.deduplication = toKiqDeduplication(deduplication);
   return converted;
 }
 
 export function fromKiqOptions(opts: JobOptions): JobsOptions {
   const { keepCompletedMs, keepFailedMs, keepCompletedCount, keepFailedCount, timeoutMs: _, ...rest } = opts;
-  const { backoff, ...same } = rest;
+  const { backoff, deduplication, ...same } = rest;
   const converted: JobsOptions = same;
   const removeOnComplete = toRemoveOption({ ms: keepCompletedMs, count: keepCompletedCount });
   const removeOnFail = toRemoveOption({ ms: keepFailedMs, count: keepFailedCount });
   if (backoff) converted.backoff = fromKiqBackoff(backoff);
+  if (deduplication) {
+    const { id, ttlMs: ttl } = deduplication;
+    converted.deduplication = ttl === undefined ? { id } : { id, ttl };
+  }
   if (removeOnComplete !== undefined) converted.removeOnComplete = removeOnComplete;
   if (removeOnFail !== undefined) converted.removeOnFail = removeOnFail;
   return converted;
@@ -78,6 +91,13 @@ export function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   if (jitter === undefined) return { type, delay };
   if (!(jitter >= 0 && jitter <= 1)) throw new Error('Jitter should be between 0 and 1');
   return { type, delay, jitter };
+}
+
+function toKiqDeduplication(deduplication: DeduplicationOptions): Deduplication {
+  assertSupportedKeys({ given: deduplication, supported: ['id', 'ttl'], path: 'deduplication.' });
+  const { id, ttl } = deduplication;
+  if (!id) throw new Error('Deduplication id must be provided');
+  return ttl ? { id, ttlMs: ttl } : { id };
 }
 
 function assertKeepKeys(name: string, keep: RemoveOption | undefined): void {
