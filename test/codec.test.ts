@@ -29,6 +29,11 @@ it.each([
   expect(decodeJob(job)).toEqual(job);
 });
 
+it('reads the counts of finished jobs to keep', () => {
+  const job = { ...stored, opts: { keepCompletedCount: 100, keepFailedCount: 0 } };
+  expect(decodeJob(job)).toEqual(job);
+});
+
 it.each([
   ['job is not an object', []],
   ['data is missing', { ...stored, data: undefined }],

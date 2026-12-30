@@ -1,35 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { createBell } from '../bell.js';
-import { decodeJob, skipCorrupt } from '../codec.js';
-import { expiryOf } from '../retention.js';
-import type {
-  Backend,
-  JobProgress,
-  JobRecord,
-  JobRef,
-  JobState,
-  JobStatus,
-  Lease,
-  NewJob,
-} from '../types.js';
-
-export interface MemoryEntry {
-  job: NewJob & JobProgress;
-  status: JobStatus;
-  sequence: number;
-  token?: string;
-  leaseUntil: number;
-  expiresAt: number;
-}
+import { skipCorrupt } from '../codec.js';
+import { expiryOf, keepCountOf } from '../retention.js';
+import type { Backend, JobRef, JobState, JobStatus, Lease } from '../types.js';
+import {
+  byAge,
+  byClaimOrder,
+  byLastFinished,
+  isPending,
+  type MemoryEntry,
+  memoryKey,
+  toRecord,
+} from './memory-entry.js';
 
 export interface MemoryBackendOptions {
   now?: () => number;
   entries?: Map<string, MemoryEntry>;
-}
-
-/** The Map key of a job in `entries`. */
-export function memoryKey({ queue, id }: JobRef): string {
-  return JSON.stringify([queue, id]);
 }
 
 /** Keeps jobs in this process. For tests and local development. */
@@ -89,8 +75,13 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
   }
 
   function finish(entry: MemoryEntry, status: Extract<JobStatus, { finishedAt: number }>): void {
+    const { queue, opts } = entry.job;
     entry.status = status;
-    entry.expiresAt = expiryOf({ opts: entry.job.opts, ...status });
+    entry.expiresAt = expiryOf({ opts, ...status });
+    const keepCount = keepCountOf({ opts, state: status.state });
+    if (!keepCount) return;
+    const others = inQueue(queue).filter((other) => other !== entry && other.status.state === status.state);
+    for (const { job } of others.sort(byLastFinished).slice(keepCount - 1)) entries.delete(memoryKey(job));
   }
 
   return {
@@ -99,6 +90,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       priority: true,
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
+      keepCounts: true,
     },
 
     async add(job) {
@@ -227,22 +219,4 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
 
     async close() {},
   };
-}
-
-function isPending(entry: MemoryEntry): boolean {
-  return entry.status.state === 'waiting' || entry.status.state === 'delayed';
-}
-
-function byAge(a: MemoryEntry, b: MemoryEntry): number {
-  return a.job.createdAt - b.job.createdAt || a.sequence - b.sequence;
-}
-
-function byClaimOrder(a: MemoryEntry, b: MemoryEntry): number {
-  const priority = (a.job.opts.priority ?? 0) - (b.job.opts.priority ?? 0);
-  return priority || a.job.runAt - b.job.runAt || byAge(a, b);
-}
-
-function toRecord({ job, status }: MemoryEntry): JobRecord {
-  const error = 'lastError' in status ? { error: status.lastError } : {};
-  return decodeJob(structuredClone({ ...job, ...status, ...error }));
 }

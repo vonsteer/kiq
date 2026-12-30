@@ -30,6 +30,10 @@ export interface JobOptions {
   timeoutMs?: number;
   keepCompletedMs?: number;
   keepFailedMs?: number;
+  /** After this job completes, only the newest completed jobs of the queue stay, this many. */
+  keepCompletedCount?: number;
+  /** The same for failed jobs. */
+  keepFailedCount?: number;
 }
 
 /** A job as the producer sends it. */
@@ -76,6 +80,8 @@ export interface BackendCapabilities {
   maxPayloadBytes: number;
   /** Adds that run at the same time share a request. */
   batchesAdds?: boolean;
+  /** Follows `keepCompletedCount` and `keepFailedCount`. */
+  keepCounts?: boolean;
 }
 
 export interface JobRef {

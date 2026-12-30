@@ -127,6 +127,12 @@ it('fails a job, without retries, when its result does not fit next to its data'
   await worker.close();
 });
 
+it.each([-1, 1.5, Number.NaN])('refuses to keep %d finished jobs', async (count) => {
+  const task = testKiq().task('t', async () => {});
+  await expect(task.kiq(undefined, { keepCompletedCount: count })).rejects.toThrow(RangeError);
+  await expect(task.kiq(undefined, { keepFailedCount: count })).rejects.toThrow('keepFailedCount must be');
+});
+
 it('refuses options the backend cannot honour', async () => {
   const kiq = testKiq({ backend: backendWith({ priority: false, maxDelayMs: 1_000 }) });
   const task = kiq.task('t', async () => {});

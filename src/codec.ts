@@ -18,6 +18,8 @@ const NUMERIC_OPTIONS = [
   'timeoutMs',
   'keepCompletedMs',
   'keepFailedMs',
+  'keepCompletedCount',
+  'keepFailedCount',
 ] as const;
 
 /** Checks a stored job. `null` and missing fields mean the same thing. */

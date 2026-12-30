@@ -30,7 +30,7 @@ export class Queue<
       given: opts,
       supported: ['kiq', 'connection', 'defaultJobOptions', 'prefix', 'skipVersionCheck'],
     });
-    toKiqOptions(opts.defaultJobOptions ?? {});
+    toKiqOptions(opts.defaultJobOptions ?? {}, opts.kiq.capabilities);
   }
 
   async add(
@@ -44,7 +44,7 @@ export class Queue<
   /** Checks the options of every job before it adds the first. */
   async addBulk(jobs: BulkJob<DataType, NameType>[]): Promise<Job<DataType, ReturnType, NameType>[]> {
     const checked = jobs.map(({ name, data, opts }) => ({ name, data, opts: this.#withDefaults(opts) }));
-    for (const { opts } of checked) toKiqOptions(opts);
+    for (const { opts } of checked) toKiqOptions(opts, this.opts.kiq.capabilities);
     return addAll({ kiq: this.opts.kiq, jobs: checked, add: (job) => this.#send(job) });
   }
 
@@ -75,7 +75,7 @@ export class Queue<
     const { kiq } = this.opts;
     const when = toScheduleOptions(this.#scheduleName(jobSchedulerId), repeatOpts);
     const { name = jobSchedulerId, data = {} } = template;
-    const options = toKiqOptions(this.#withDefaults(template.opts));
+    const options = toKiqOptions(this.#withDefaults(template.opts), kiq.capabilities);
     const first: { added?: Promise<JobHandle<unknown>> } = {};
     const task = {
       options,
@@ -138,7 +138,7 @@ export class Queue<
       queue: this.name,
       name,
       data: data === undefined ? {} : data,
-      opts: toKiqOptions(opts),
+      opts: toKiqOptions(opts, this.opts.kiq.capabilities),
     });
     const backoff = opts.backoff === undefined ? {} : { backoff: fromKiqBackoff(toKiqBackoff(opts.backoff)) };
     const added = new Job<DataType, ReturnType, NameType>(this, {

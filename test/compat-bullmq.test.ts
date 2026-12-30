@@ -134,13 +134,22 @@ describe('Queue.add', () => {
     expect((await queue.getJob(id))?.data).toEqual({});
   });
 
-  it.each([false, 100, { count: 5 }, {}])(
-    'uses the retention of kiq with removeOnComplete %j',
-    async (keep) => {
-      const { id } = await queue.add('a', 1, { removeOnComplete: keep });
-      expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({ attempts: 1 });
-    },
-  );
+  it.each([false, {}])('uses the retention of kiq with removeOnComplete %j', async (keep) => {
+    const { id } = await queue.add('a', 1, { removeOnComplete: keep });
+    expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({ attempts: 1 });
+  });
+
+  it('keeps the newest finished jobs with removeOnComplete and removeOnFail as a count', async () => {
+    const removes = { removeOnComplete: 100, removeOnFail: { age: 60, count: 5 } };
+    const { id } = await queue.add('a', 1, removes);
+    expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({
+      attempts: 1,
+      keepCompletedCount: 100,
+      keepFailedMs: 60_000,
+      keepFailedCount: 5,
+    });
+    expect((await queue.getJob(id))?.opts).toEqual({ attempts: 1, ...removes });
+  });
 
   it.each<[string, Record<string, unknown>]>([
     ['lifo', { lifo: true }],
