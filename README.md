@@ -38,13 +38,13 @@ await worker.close();
 
 kiq uses the clients you give it. It never reads credentials and never creates tables or queues. Create the Postgres tables first, with the SQL that `migrations()` returns. [Backends](docs/backends.md) has the setup for each one.
 
-| Backend | Setup |
-| --- | --- |
-| Postgres | `postgresBackend({ pool })` from `kiq/postgres` |
-| Redis, single or cluster | `redisBackend({ client })` from `kiq/redis` |
-| DynamoDB | `dynamoBackend({ client, table })` from `kiq/dynamodb` |
-| SQS + DynamoDB | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `kiq/sqs` |
-| Memory, for tests | `memoryBackend()` from `kiq` |
+| Backend                  | Setup                                                         |
+| ------------------------ | ------------------------------------------------------------- |
+| Postgres                 | `postgresBackend({ pool })` from `kiq/postgres`               |
+| Redis, single or cluster | `redisBackend({ client })` from `kiq/redis`                   |
+| DynamoDB                 | `dynamoBackend({ client, table })` from `kiq/dynamodb`        |
+| SQS + DynamoDB           | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `kiq/sqs` |
+| Memory, for tests        | `memoryBackend()` from `kiq`                                  |
 
 ## More
 
@@ -61,18 +61,20 @@ kiq.queue('partner-api', { rateLimit: { max: 4, durationMs: 15_000 } });
 - **`UnrecoverableError`** fails a job at once, without more attempts.
 - **Big payloads** can go to S3 with `payloadStore: s3Payloads({ client, bucket })` from `kiq/s3`.
 
+- **Idle workers poll**, after 1 s and then up to every 5 s. Set `idleWait: { minMs, maxMs }` in `createKiq` if jobs on quiet queues must start sooner.
+
 ### A timeout can't stop your code
 
 JavaScript can't kill a running promise. At `timeoutMs`, kiq aborts `ctx.signal`, counts the attempt as failed and moves on. A handler that ignores the signal keeps running, possibly next to its own retry. Pass `ctx.signal` to `fetch` and to your clients.
 
 ## Compared with others
 
-| | kiq | BullMQ | taskiq |
-| --- | --- | --- | --- |
-| Language | TypeScript | TypeScript | Python |
-| Storage | Postgres, Redis, DynamoDB, SQS | Redis | Many, through plugins |
-| Payload types from the handler | Yes | Written by hand | Yes |
-| Flows, dashboards, job progress | No | Yes | Partly |
+|                                 | kiq                            | BullMQ          | taskiq                |
+| ------------------------------- | ------------------------------ | --------------- | --------------------- |
+| Language                        | TypeScript                     | TypeScript      | Python                |
+| Storage                         | Postgres, Redis, DynamoDB, SQS | Redis           | Many, through plugins |
+| Payload types from the handler  | Yes                            | Written by hand | Yes                   |
+| Flows, dashboards, job progress | No                             | Yes             | Partly                |
 
 ## Docs
 

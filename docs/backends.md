@@ -1,11 +1,11 @@
 # Backends
 
-| | Postgres | Redis | DynamoDB | SQS + DynamoDB |
-| --- | --- | --- | --- | --- |
-| Priority | Yes | Yes | Yes | No, throws |
-| Longest delay | No limit | No limit | No limit | 14 days |
-| Biggest payload | 64 MB | 64 MB | 350,000 bytes, data and result together | Same as DynamoDB |
-| Finished jobs are deleted by | Workers, when they claim | Key expiry | DynamoDB TTL | DynamoDB TTL |
+|                              | Postgres                 | Redis      | DynamoDB                                | SQS + DynamoDB   |
+| ---------------------------- | ------------------------ | ---------- | --------------------------------------- | ---------------- |
+| Priority                     | Yes                      | Yes        | Yes                                     | No, throws       |
+| Longest delay                | No limit                 | No limit   | No limit                                | 14 days          |
+| Biggest payload              | 64 MB                    | 64 MB      | 350,000 bytes, data and result together | Same as DynamoDB |
+| Finished jobs are deleted by | Workers, when they claim | Key expiry | DynamoDB TTL                            | DynamoDB TTL     |
 
 Every backend passes the same test suite, `test/conformance.ts`.
 
@@ -52,7 +52,12 @@ In production, create the same table with Terraform or CDK: `tableDefinition` re
 ## SQS + DynamoDB
 
 ```ts
-sqsBackend({ sqs, dynamo, table: 'jobs', queueUrl: (queue) => `https://sqs.us-east-1.amazonaws.com/111122223333/${queue}` });
+sqsBackend({
+  sqs,
+  dynamo,
+  table: 'jobs',
+  queueUrl: (queue) => `https://sqs.us-east-1.amazonaws.com/111122223333/${queue}`,
+});
 ```
 
 SQS says when a job is due, and the table (the same one as above) holds the job.
@@ -81,10 +86,10 @@ A payload over `thresholdBytes` (200,000 if left out), or one that doesn't fit i
 
 Grant only these actions, on only these resources:
 
-| Backend | Actions | Resources |
-| --- | --- | --- |
-| DynamoDB | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query` | The table and `table/<name>/index/*` |
+| Backend        | Actions                                                                                       | Resources                             |
+| -------------- | --------------------------------------------------------------------------------------------- | ------------------------------------- |
+| DynamoDB       | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                            | The table and `table/<name>/index/*`  |
 | SQS + DynamoDB | The same, and `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | The table, its indexes and each queue |
-| S3 payloads | `s3:PutObject`, `s3:GetObject` | `arn:aws:s3:::<bucket>/<prefix>*` |
+| S3 payloads    | `s3:PutObject`, `s3:GetObject`                                                                | `arn:aws:s3:::<bucket>/<prefix>*`     |
 
 Workers need `sqs:SendMessage` too, because they send a new message for a job whose message got lost. Customer-managed KMS keys need their own permissions.

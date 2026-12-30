@@ -14,11 +14,11 @@ Files as processors don't work either. Pass a function. [Compatibility](compatib
 
 ## 2. Pick a backend
 
-| You have | Use |
-| --- | --- |
-| Postgres already, and modest volume | `kiq/postgres` |
-| AWS, and no wish to run servers | `kiq/sqs`, or `kiq/dynamodb` if you need priorities |
-| Redis you're happy with | `kiq/redis` |
+| You have                            | Use                                                 |
+| ----------------------------------- | --------------------------------------------------- |
+| Postgres already, and modest volume | `kiq/postgres`                                      |
+| AWS, and no wish to run servers     | `kiq/sqs`, or `kiq/dynamodb` if you need priorities |
+| Redis you're happy with             | `kiq/redis`                                         |
 
 ## 3. Make sure handlers are idempotent
 
@@ -26,9 +26,9 @@ A job can run twice, as before. Check the handlers that send money, emails or we
 
 ## 4. Swap the imports
 
-| Before | After |
-| --- | --- |
-| `bull` | `kiq/bull` |
+| Before         | After             |
+| -------------- | ----------------- |
+| `bull`         | `kiq/bull`        |
 | `@nestjs/bull` | `kiq/nestjs/bull` |
 
 Pass `kiq` where the Redis options were:
