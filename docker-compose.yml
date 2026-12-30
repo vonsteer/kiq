@@ -17,6 +17,13 @@ services:
       test: redis-cli ping
       interval: 1s
       retries: 30
+  valkey:
+    image: valkey/valkey:9
+    ports: ["127.0.0.1:63800:6379"]
+    healthcheck:
+      test: valkey-cli ping
+      interval: 1s
+      retries: 30
   ministack:
     image: ministackorg/ministack:1.6.5
     ports: ["127.0.0.1:4566:4566"]

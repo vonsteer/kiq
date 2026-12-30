@@ -3,6 +3,8 @@ export const postgresUrl: string =
 
 export const redisUrl: string = process.env['KIQ_REDIS_URL'] ?? 'redis://127.0.0.1:63799';
 
+export const valkeyUrl: string = process.env['KIQ_VALKEY_URL'] ?? 'redis://127.0.0.1:63800';
+
 export const aws: {
   endpoint: string;
   region: string;

@@ -4,15 +4,15 @@ TypeScript job queue. Core owns retries, backoff, time limits, rate limits, cron
 
 ## Commands
 
-| Command                                         | What it does                                        |
-| ----------------------------------------------- | --------------------------------------------------- |
-| `npm run check`                                 | Types and Biome                                     |
-| `docker compose --profile cluster up -d --wait` | Postgres, Redis and ministack for the tests below   |
-| `npm test`                                      | All tests and type tests, fails below 100% coverage |
-| `npx vitest run --project unit <name>`          | One test file, without coverage                     |
-| `npm run test:diff`                             | Same scenarios on Bull or BullMQ and on kiq         |
-| `npm run test:soak`                             | 10,000 jobs with random errors and a killed worker  |
-| `npm run build`                                 | ESM and CJS builds with types                       |
+| Command                                         | What it does                                              |
+| ----------------------------------------------- | --------------------------------------------------------- |
+| `npm run check`                                 | Types and Biome                                           |
+| `docker compose --profile cluster up -d --wait` | Postgres, Redis, Valkey and ministack for the tests below |
+| `npm test`                                      | All tests and type tests, fails below 100% coverage       |
+| `npx vitest run --project unit <name>`          | One test file, without coverage                           |
+| `npm run test:diff`                             | Same scenarios on Bull or BullMQ and on kiq               |
+| `npm run test:soak`                             | 10,000 jobs with random errors and a killed worker        |
+| `npm run build`                                 | ESM and CJS builds with types                             |
 
 Set `KIQ_REDIS_CLUSTER=127.0.0.1:7100` to include the Redis Cluster tests.
 

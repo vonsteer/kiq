@@ -1,6 +1,6 @@
 import { createBell } from '../../bell.js';
 import type { WakeUp } from '../../types.js';
-import type { RedisClient } from './scripts.js';
+import type { RedisClient, RedisSubscriber } from './client.js';
 
 /** Hears the PUBLISH of the scripts, on a second connection that is open while a worker runs. */
 export function redisWakeUp(args: {
@@ -11,12 +11,11 @@ export function redisWakeUp(args: {
   const bell = createBell();
   const channels = new Set<string>();
   let watchers = 0;
-  let subscriber: RedisClient | undefined;
+  let subscriber: RedisSubscriber | undefined;
   let failure: { error: unknown } | undefined;
 
-  function connect(): RedisClient {
-    const source: { duplicate(): RedisClient } = client;
-    const connection = source.duplicate();
+  function connect(): RedisSubscriber {
+    const connection = client.duplicate();
     connection.options.enableOfflineQueue = true;
     connection.on('error', () => {});
     connection.on('message', (channel: string) => bell.ring({ queue: channel }));

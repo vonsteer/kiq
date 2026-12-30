@@ -21,6 +21,7 @@ Files as processors don't work either. Pass a function. [Compatibility](compatib
 | Postgres already, and modest volume | `@vonsteer/kiq/postgres` |
 | AWS, and no wish to run servers     | `@vonsteer/kiq/sqs`      |
 | Redis you're happy with             | `@vonsteer/kiq/redis`    |
+| Valkey, or a wish to leave Redis    | `@vonsteer/kiq/valkey`   |
 
 ## 3. Make sure handlers are idempotent
 
