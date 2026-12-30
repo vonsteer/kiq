@@ -1,4 +1,5 @@
 import type { Backoff, JobOptions } from '../../types.js';
+import { checkedJobId } from './job-id.js';
 import { assertSupportedKeys, unsupported } from './unsupported.js';
 
 export interface BackoffOptions {
@@ -44,7 +45,7 @@ export function toKiqOptions(opts: JobsOptions): JobOptions {
   const keepCompletedMs = toKeepMs('removeOnComplete', opts.removeOnComplete);
   const keepFailedMs = toKeepMs('removeOnFail', opts.removeOnFail);
   const converted: JobOptions = { attempts: Math.max(attempts ?? 1, 1) };
-  if (jobId !== undefined) converted.jobId = jobId;
+  if (jobId) converted.jobId = checkedJobId(jobId);
   if (delay !== undefined) converted.delay = delay;
   if (backoff !== undefined) converted.backoff = toKiqBackoff(backoff);
   if (priority !== undefined) converted.priority = checkedPriority(priority);

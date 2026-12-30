@@ -172,6 +172,32 @@ describe('Queue.add', () => {
     await expect(queue.add('a', 1, { priority: 2 ** 21 })).rejects.toThrow('between 0 and 2097151');
   });
 
+  it.each([
+    ['12', 'Custom Id cannot be integers'],
+    ['a:b', 'Custom Id cannot contain :'],
+    ['a:b:c:d', 'Custom Id cannot contain :'],
+    ['delayed', 'Custom Id cannot be a reserved name: delayed'],
+    ['metrics:completed:data', 'Custom Id cannot be a reserved name: metrics:completed:data'],
+    ['repeat:a:1', 'Custom Id cannot be a reserved name: repeat:a:1'],
+  ])('refuses the job id %s like BullMQ', async (jobId, message) => {
+    await expect(queue.add('a', 1, { jobId })).rejects.toThrow(message);
+    await expect(
+      queue.addBulk([
+        { name: 'a', data: 1 },
+        { name: 'b', data: 2, opts: { jobId } },
+      ]),
+    ).rejects.toThrow(message);
+    expect(await queue.count()).toBe(0);
+  });
+
+  it.each(['a:b:c', '012', '1.5', 'repeat:a:1700000000000'])('accepts the job id %s', async (jobId) => {
+    expect((await queue.add('a', 1, { jobId })).id).toBe(jobId);
+  });
+
+  it('makes up an id when jobId is empty', async () => {
+    expect((await queue.add('a', 1, { jobId: '' })).id).not.toBe('');
+  });
+
   it('adds jobs in bulk, in order', async () => {
     const jobs = await queue.addBulk([
       { name: 'a', data: 1 },
@@ -225,17 +251,17 @@ describe('Queue getters', () => {
       if (job.name === 'bad') throw new Error('boom');
     });
     for (const [jobId, name] of [
-      ['1', 'good'],
-      ['2', 'bad'],
-      ['3', 'good'],
-      ['4', 'bad'],
+      ['j1', 'good'],
+      ['j2', 'bad'],
+      ['j3', 'good'],
+      ['j4', 'bad'],
     ] as const) {
       await queue.add(name, 1, { jobId });
       await advance(20);
     }
-    expect(idsOf(await queue.getCompleted())).toEqual(['3', '1']);
-    expect(idsOf(await queue.getFailed())).toEqual(['4', '2']);
-    expect(idsOf(await queue.getCompleted(0, 0))).toEqual(['3']);
+    expect(idsOf(await queue.getCompleted())).toEqual(['j3', 'j1']);
+    expect(idsOf(await queue.getFailed())).toEqual(['j4', 'j2']);
+    expect(idsOf(await queue.getCompleted(0, 0))).toEqual(['j3']);
   });
 
   it('refuses the job types that kiq does not have', async () => {
