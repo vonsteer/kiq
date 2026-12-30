@@ -24,7 +24,7 @@
       "@vonsteer/kiq/postgres": ["./src/backends/postgres/index.ts"],
       "@vonsteer/kiq/redis": ["./src/backends/redis/index.ts"],
       "@vonsteer/kiq/dynamodb": ["./src/backends/dynamodb/index.ts"],
-      "@vonsteer/kiq/sqs": ["./src/backends/sqs/index.ts"],
+      "@vonsteer/kiq/sqs": ["./src/wake-ups/sqs.ts"],
       "@vonsteer/kiq/s3": ["./src/payloads/s3.ts"],
       "@vonsteer/kiq/bull": ["./src/compat/bull/index.ts"],
       "@vonsteer/kiq/bullmq": ["./src/compat/bullmq/index.ts"],
