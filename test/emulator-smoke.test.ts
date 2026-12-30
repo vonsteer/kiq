@@ -6,13 +6,6 @@ import {
   UpdateTimeToLiveCommand,
 } from '@aws-sdk/client-dynamodb';
 import { CreateBucketCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import {
-  ChangeMessageVisibilityCommand,
-  CreateQueueCommand,
-  ReceiveMessageCommand,
-  SendMessageCommand,
-  SQSClient,
-} from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { aws } from './env.js';
@@ -89,29 +82,6 @@ describe('ministack DynamoDB', () => {
     });
     await dynamo.send(bump);
     await expect(dynamo.send(bump)).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
-  });
-});
-
-describe('ministack SQS', () => {
-  it('hides and shows a message through its visibility timeout', async () => {
-    const sqs = new SQSClient(aws);
-    const { QueueUrl } = await sqs.send(new CreateQueueCommand({ QueueName: `smoke-${suffix}` }));
-    const receive = () =>
-      sqs.send(new ReceiveMessageCommand({ QueueUrl, VisibilityTimeout: 30, WaitTimeSeconds: 1 }));
-    await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'hello' }));
-
-    const first = (await receive()).Messages?.[0];
-    expect(first?.Body).toBe('hello');
-    expect((await receive()).Messages ?? []).toEqual([]);
-
-    await sqs.send(
-      new ChangeMessageVisibilityCommand({
-        QueueUrl,
-        ReceiptHandle: first?.ReceiptHandle,
-        VisibilityTimeout: 0,
-      }),
-    );
-    expect((await receive()).Messages?.[0]?.MessageId).toBe(first?.MessageId);
   });
 });
 

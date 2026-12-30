@@ -1,9 +1,9 @@
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { CreateQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
 import type { Backend } from '@vonsteer/kiq';
-import { tableDefinition } from '@vonsteer/kiq/dynamodb';
+import { dynamoBackend, tableDefinition } from '@vonsteer/kiq/dynamodb';
 import { migrations, postgresBackend } from '@vonsteer/kiq/postgres';
-import { sqsBackend } from '@vonsteer/kiq/sqs';
+import { sqsWakeUp } from '@vonsteer/kiq/sqs';
 import pg from 'pg';
 import { aws, postgresUrl } from '../env.ts';
 
@@ -39,7 +39,7 @@ function onSqs(name: string): SoakBackend {
   const dynamo = new DynamoDBClient(aws);
   const queueUrl = (queue: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${queue}`;
   return {
-    backend: sqsBackend({ sqs, dynamo, table: name, queueUrl, waitTimeSeconds: 1 }),
+    backend: dynamoBackend({ client: dynamo, table: name, wakeUp: sqsWakeUp({ client: sqs, queueUrl }) }),
     async setUp() {
       await dynamo.send(new CreateTableCommand(tableDefinition(name)));
       await sqs.send(new CreateQueueCommand({ QueueName: name }));

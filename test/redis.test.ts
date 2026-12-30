@@ -20,6 +20,7 @@ runConformance({
   name: 'redis',
   makeBackend: async () => ({
     backend,
+    otherProcess: redisBackend({ client, prefix }),
     corrupt: async ({ queue, id }) => {
       await client.hset(`${prefix}:{${queue}}:job:${id}`, 'job', JSON.stringify({ id, queue, opts: 'nope' }));
     },
@@ -111,4 +112,73 @@ it('rejects when a key holds something kiq did not write', async () => {
   if (!key) throw new Error('no key');
   await client.set(key, 'text');
   await expect(backend.rateLimit(limit)).rejects.toThrow('not an integer');
+});
+
+const never = new AbortController().signal;
+
+async function subscribersOf(queue: string): Promise<number> {
+  const [, count] = await client.pubsub('NUMSUB', `${prefix}:{${queue}}:wake`);
+  return Number(count);
+}
+
+it('subscribes while a worker waits, on one connection for every queue', async () => {
+  const [first, second] = [backend.watch({ queue: 'sub-a' }), backend.watch({ queue: 'sub-b' })];
+  await Promise.all([first, second].map((watcher) => watcher.wait({ max: 1, ms: 5_000, signal: never })));
+  await first.close();
+  expect(await subscribersOf('sub-b')).toBe(1);
+  await second.close();
+  await expect.poll(() => subscribersOf('sub-b')).toBe(0);
+});
+
+it('polls without a second connection when wakeUp is false', async () => {
+  const quiet = redisBackend({ client, prefix, wakeUp: false });
+  const watcher = quiet.watch({ queue: 'quiet' });
+  const woken = watcher.wait({ max: 1, ms: 100, signal: never });
+  await quiet.add(newJob({ queue: 'quiet' }));
+  expect(await subscribersOf('quiet')).toBe(0);
+  expect(await woken).toBe(false);
+  await watcher.close();
+});
+
+it('subscribes again after the connection dropped', async () => {
+  const queue = 'dropped';
+  const watcher = backend.watch({ queue });
+  await watcher.wait({ max: 1, ms: 5_000, signal: never });
+  await client.call('CLIENT', 'KILL', 'TYPE', 'pubsub');
+  await expect.poll(() => subscribersOf(queue)).toBe(1);
+  const woken = watcher.wait({ max: 1, ms: 5_000, signal: never });
+  await backend.add(newJob({ queue }));
+  expect(await woken).toBe(true);
+  await watcher.close();
+});
+
+it('adds jobs and reports the error for a user without access to channels', async () => {
+  const username = `user-${randomUUID()}`;
+  await client.acl('SETUSER', username, 'on', '>secret', '~*', '+@all', 'resetchannels');
+  const own = new Redis(redisUrl, { username, password: 'secret' });
+  const limited = redisBackend({ client: own, prefix });
+  const watcher = limited.watch({ queue: 'acl' });
+  const wait = () => watcher.wait({ max: 1, ms: 5_000, signal: never });
+  await expect(wait()).rejects.toThrow('NOPERM');
+  await expect(wait()).rejects.toThrow('NOPERM');
+  expect(await limited.add(newJob({ queue: 'acl' }))).toMatchObject({ created: true });
+  await watcher.close();
+  await own.quit();
+  await client.acl('DELUSER', username);
+});
+
+it('forgets a subscription that is still on its way when the worker closes', async () => {
+  const watcher = backend.watch({ queue: 'short' });
+  await watcher.wait({ max: 1, ms: 1, signal: AbortSignal.abort() });
+  await watcher.close();
+  const next = backend.watch({ queue: 'short' });
+  expect(await next.wait({ max: 1, ms: 5_000, signal: never })).toBe(true);
+  await next.close();
+});
+
+it('keeps polling while the server can not be reached', async () => {
+  const away = new Redis({ host: '127.0.0.1', port: 1, lazyConnect: true });
+  const watcher = redisBackend({ client: away, prefix }).watch({ queue: 'q' });
+  expect(await watcher.wait({ max: 1, ms: 200, signal: never })).toBe(false);
+  await watcher.close();
 });

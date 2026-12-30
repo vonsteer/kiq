@@ -432,3 +432,79 @@ async function stalledWorker(get: PayloadStore['get'], attempts?: number) {
   const state = async () => (await backend.get(job))?.state;
   return { worker, events: recordEvents(worker), state };
 }
+
+const patient = { minMs: 60_000, maxMs: 60_000 };
+
+it('starts new, delayed and retried jobs on time while it is idle', async () => {
+  const kiq = testKiq({ idleWait: patient });
+  const startedAt: number[] = [];
+  const backoff = { type: 'fixed', delay: 700 } as const;
+  const task = kiq.task('t', { attempts: 2, backoff }, (fails: boolean) => {
+    startedAt.push(Date.now() - 1_700_000_000_000);
+    if (fails) throw new Error('boom');
+  });
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(5_000);
+  await task.kiq(false);
+  await advance(1_000);
+  await task.kiq(true, { delay: 2_000 });
+  await advance(4_000);
+  expect(startedAt).toEqual([5_000, 8_000, 8_700]);
+  await worker.close();
+});
+
+it('claims once more, a little later, when it was woken but found nothing', async () => {
+  const backend = memoryBackend();
+  const claimedAt: number[] = [];
+  let hidden = false;
+  const lagging: Backend = {
+    ...backend,
+    async claim(args) {
+      claimedAt.push(Date.now() - 1_700_000_000_000);
+      return hidden ? [] : backend.claim(args);
+    },
+  };
+  const kiq = testKiq({ backend: lagging, idleWait: patient });
+  const task = kiq.task('t', () => {});
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(1_000);
+  hidden = true;
+  const handle = await task.kiq();
+  await advance(50);
+  hidden = false;
+  await advance(50);
+  expect(claimedAt.slice(0, 3)).toEqual([0, 1_000, 1_100]);
+  expect(await kiq.get(handle)).toMatchObject({ state: 'completed' });
+  await worker.close();
+});
+
+it('looks again soon when a job is due but the backend did not hand it out', async () => {
+  let claims = 0;
+  const backend: Backend = {
+    ...memoryBackend(),
+    nextRunAt: async () => 0,
+    claim: async () => {
+      claims += 1;
+      return [];
+    },
+  };
+  const kiq = testKiq({ backend, idleWait: patient });
+  const worker = kiq.worker({ queues: ['q'], concurrency: 1 });
+  await worker.start();
+  await advance(1_000);
+  expect(claims).toBe(11);
+  await worker.close();
+});
+
+it('reports a watcher that fails to close', async () => {
+  const backend = memoryBackend();
+  const close = () => Promise.reject(new Error('stuck'));
+  const watch: Backend['watch'] = (args) => ({ ...backend.watch(args), close });
+  const worker = testKiq({ backend: { ...backend, watch } }).worker({ queues: ['q'], concurrency: 1 });
+  const events = recordEvents(worker);
+  await worker.start();
+  await worker.close();
+  expect(events).toEqual(['error stuck']);
+});

@@ -6,7 +6,7 @@
 [![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
 [![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-A typed job queue for Node.js that runs on the storage you already have: Postgres, Redis, DynamoDB or SQS.
+A typed job queue for Node.js that runs on the storage you already have: Postgres, Redis or DynamoDB.
 
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
@@ -61,15 +61,14 @@ await pool.end();
 
 ## Backends
 
-| Backend                  | Setup                                                                   |
-| ------------------------ | ----------------------------------------------------------------------- |
-| Postgres                 | `postgresBackend({ pool })` from `@vonsteer/kiq/postgres`               |
-| Redis, single or cluster | `redisBackend({ client })` from `@vonsteer/kiq/redis`                   |
-| DynamoDB                 | `dynamoBackend({ client, table })` from `@vonsteer/kiq/dynamodb`        |
-| SQS + DynamoDB           | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `@vonsteer/kiq/sqs` |
-| Memory, for tests        | `memoryBackend()` from `@vonsteer/kiq`                                  |
+| Backend                  | Setup                                                            | New jobs reach an idle worker      |
+| ------------------------ | ---------------------------------------------------------------- | ---------------------------------- |
+| Postgres                 | `postgresBackend({ pool })` from `@vonsteer/kiq/postgres`        | At once, through `NOTIFY`          |
+| Redis, single or cluster | `redisBackend({ client })` from `@vonsteer/kiq/redis`            | At once, through pub/sub           |
+| DynamoDB                 | `dynamoBackend({ client, table })` from `@vonsteer/kiq/dynamodb` | By polling, or at once through SQS |
+| Memory, for tests        | `memoryBackend()` from `@vonsteer/kiq`                           | At once                            |
 
-You create the tables and queues. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
+You create the tables. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
 
 ## Usage
 
@@ -126,7 +125,13 @@ Payloads and results over 200 kB go to S3. `s3Payloads` comes from `@vonsteer/ki
 
 ### Start jobs sooner
 
-Workers poll. On a quiet queue they look after 1 s, and then up to every 5 s. Set `idleWait: { minMs: 50, maxMs: 500 }` in `createKiq` for a faster start and more requests to the backend. SQS workers wait on SQS instead.
+On Postgres and Redis, a new job wakes an idle worker at once. DynamoDB can't do that by itself, so its workers look for jobs after 1 s, and then up to every 5 s. Add an SQS queue to wake them at once:
+
+```ts
+dynamoBackend({ client, table: 'jobs', wakeUp: sqsWakeUp({ client: sqs, queueUrl }) });
+```
+
+`sqsWakeUp` comes from `@vonsteer/kiq/sqs`. Workers on every backend keep polling, in case a wake-up gets lost. `idleWait: { minMs, maxMs }` in `createKiq` sets how often.
 
 ## Replace Bull or BullMQ
 
@@ -149,13 +154,13 @@ CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't h
 
 ## Compared with others
 
-|                                    | kiq                            | BullMQ          | pg-boss                |
-| ---------------------------------- | ------------------------------ | --------------- | ---------------------- |
-| Storage                            | Postgres, Redis, DynamoDB, SQS | Redis           | Postgres               |
-| Payload types                      | Inferred from the handler      | Written by hand | Written by hand        |
-| New jobs reach an idle worker      | By polling                     | At once         | By polling or `NOTIFY` |
-| Send inside a database transaction | No                             | No              | Yes                    |
-| Flows, dashboard                   | No                             | Yes             | Yes                    |
+|                                    | kiq                          | BullMQ          | pg-boss                |
+| ---------------------------------- | ---------------------------- | --------------- | ---------------------- |
+| Storage                            | Postgres, Redis, DynamoDB    | Redis           | Postgres               |
+| Payload types                      | Inferred from the handler    | Written by hand | Written by hand        |
+| New jobs reach an idle worker      | At once (DynamoDB needs SQS) | At once         | By polling or `NOTIFY` |
+| Send inside a database transaction | No                           | No              | Yes                    |
+| Flows, dashboard                   | No                           | Yes             | Yes                    |
 
 If you only use Redis and need flows or a dashboard, use BullMQ. If you only use Postgres and send jobs inside transactions, use pg-boss.
 

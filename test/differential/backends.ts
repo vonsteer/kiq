@@ -6,9 +6,9 @@ import pg from 'pg';
 import { dynamoBackend, tableDefinition } from '../../src/backends/dynamodb/index.js';
 import { migrations, postgresBackend } from '../../src/backends/postgres/index.js';
 import { redisBackend } from '../../src/backends/redis/index.js';
-import { sqsBackend } from '../../src/backends/sqs/index.js';
 import { createKiq, type Kiq } from '../../src/kiq.js';
 import type { Backend } from '../../src/types.js';
+import { sqsWakeUp } from '../../src/wake-ups/sqs.js';
 import { aws, postgresUrl, redisUrl } from '../env.js';
 
 export interface OpenBackend {
@@ -55,7 +55,7 @@ export async function openSqs(queue: string): Promise<OpenBackend> {
   const queueUrl = (name: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${name}`;
   await sqs.send(new CreateQueueCommand({ QueueName: queue }));
   return {
-    backend: sqsBackend({ sqs, dynamo, table, queueUrl, waitTimeSeconds: 1 }),
+    backend: dynamoBackend({ client: dynamo, table, wakeUp: sqsWakeUp({ client: sqs, queueUrl }) }),
     async close() {
       await sqs.send(new DeleteQueueCommand({ QueueUrl: queueUrl(queue) }));
       sqs.destroy();

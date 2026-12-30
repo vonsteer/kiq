@@ -71,7 +71,7 @@ export interface Backend {
   readonly name: string;
   readonly capabilities: BackendCapabilities;
   add(job: NewJob): Promise<AddResult>;
-  claim(args: { queue: string; max: number; leaseMs: number; signal?: AbortSignal }): Promise<Lease[]>;
+  claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]>;
   extend(args: { lease: Lease; leaseMs: number }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   retry(args: { lease: Lease; error: string; runAt: number }): Promise<boolean>;
@@ -82,7 +82,24 @@ export interface Backend {
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
   rateLimit(args: { key: string; max: number; windowMs: number }): Promise<number>;
+  /** When the first waiting or delayed job may start, or `Infinity` without one. */
+  nextRunAt(args: { queue: string }): Promise<number>;
+  watch(args: { queue: string }): Watcher;
   close(): Promise<void>;
+}
+
+/** Waits for jobs on one queue. Wake-ups can get lost or come without a job, so workers also poll. */
+export interface Watcher {
+  /** Resolves with true when there may be a job for one of `max` free places, or false after `ms`. */
+  wait(args: { max: number; ms: number; signal: AbortSignal }): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+/** Tells workers in every process that a queue has a new job. */
+export interface WakeUp {
+  /** Never rejects, because the job is already stored. */
+  ring(args: { queue: string }): Promise<void>;
+  watch(args: { queue: string }): Watcher;
 }
 
 /** Keeps payloads that are too big for the backend. */

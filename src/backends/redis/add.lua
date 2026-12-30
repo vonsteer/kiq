@@ -1,4 +1,4 @@
-local id, body, runAt, createdAt, priority, now = unpack(ARGV)
+local id, body, runAt, createdAt, priority, now, channel = unpack(ARGV)
 local key = jobKey(id)
 
 if isExpired(key, now) then
@@ -18,4 +18,5 @@ local state = isDelayed and 'delayed' or 'waiting'
 redis.call('HSET', key, 'job', body, 'state', state, 'member', member, 'priority', priority)
 redis.call('HSET', key, 'runAt', runAt, 'attemptsMade', 0, 'stalledCount', 0)
 enter(state, member, isDelayed and runAt or priority)
+wake(channel)
 return 1

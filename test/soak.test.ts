@@ -4,12 +4,13 @@ import { createKiq, type Kiq } from '@vonsteer/kiq';
 import { expect, it, vi } from 'vitest';
 import { type Kind, soakBackend } from './soak/backends.ts';
 
-const JOBS = 10_000;
-const KILL_AFTER = 2_000;
+/** Fewer on DynamoDB, because the emulator reads the whole table for every query. */
+const JOBS: Record<Kind, number> = { postgres: 10_000, sqs: 2_000 };
 const SENDERS = 50;
 
-async function sendJobs(kiq: Kiq, queue: string): Promise<void> {
-  const ids = Array.from({ length: JOBS }, (_, index) => index).values();
+async function sendJobs(args: { kiq: Kiq; queue: string; count: number }): Promise<void> {
+  const { kiq, queue, count } = args;
+  const ids = Array.from({ length: count }, (_, index) => index).values();
   const send = async (): Promise<void> => {
     for (const id of ids) {
       const opts = { jobId: String(id), attempts: 2, backoff: { type: 'fixed', delay: 100 } } as const;
@@ -28,6 +29,7 @@ function startWorker(args: { kind: Kind; name: string; onMessage: (message: obje
 }
 
 it.each<Kind>(['postgres', 'sqs'])('finishes every job once on %s when a worker is killed', async (kind) => {
+  const count = JOBS[kind];
   const name = `soak_${Date.now()}`;
   const { backend, setUp, tearDown } = soakBackend({ kind, name });
   await setUp();
@@ -37,15 +39,15 @@ it.each<Kind>(['postgres', 'sqs'])('finishes every job once on %s when a worker 
   const onMessage = (message: object): void => {
     if ('completed' in message) completed.push(message.completed);
     if ('error' in message) errors.push(message.error);
-    if (completed.length === KILL_AFTER) workers[0]?.kill('SIGKILL');
+    if (completed.length === count / 5) workers[0]?.kill('SIGKILL');
   };
   const workers = Array.from({ length: 4 }, () => startWorker({ kind, name, onMessage }));
   try {
-    await sendJobs(kiq, name);
+    await sendJobs({ kiq, queue: name, count });
     await vi.waitFor(
       async () => {
         const counts = await kiq.counts({ queue: name });
-        expect(counts.completed + counts.failed).toBe(JOBS);
+        expect(counts.completed + counts.failed).toBe(count);
       },
       { timeout: 280_000, interval: 1_000 },
     );

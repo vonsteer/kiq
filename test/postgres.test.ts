@@ -23,6 +23,7 @@ runConformance({
   name: 'postgres',
   makeBackend: async () => ({
     backend,
+    otherProcess: postgresBackend({ pool, schema }),
     corrupt: async ({ queue, id }) => {
       await pool.query(`UPDATE ${schema}.jobs SET opts = '"nope"' WHERE queue = $1 AND id = $2`, [queue, id]);
     },
@@ -81,4 +82,113 @@ it('keeps null characters in payloads and errors', async () => {
 it.each(['Kiq', 'a-b', '1a', '', 'a"; DROP SCHEMA public; --', 'kiq\n'])('refuses schema %j', (name) => {
   expect(() => postgresBackend({ pool, schema: name })).toThrow('invalid schema name');
   expect(() => migrations(name)).toThrow('invalid schema name');
+});
+
+const never = new AbortController().signal;
+
+function openPool(options: pg.PoolConfig = {}): pg.Pool {
+  const own = new pg.Pool({ connectionString: postgresUrl, ...options });
+  own.on('error', () => {});
+  return own;
+}
+
+async function listenersNamed(name: string): Promise<number[]> {
+  const { rows } = await pool.query(
+    "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND query LIKE 'LISTEN%'",
+    [name],
+  );
+  return rows.map(({ pid }) => pid);
+}
+
+it('listens again after it lost the connection, and lets the pool end after close', async () => {
+  const name = `lost-${randomUUID()}`;
+  const own = openPool({ application_name: name });
+  const queue = randomUUID();
+  const watcher = postgresBackend({ pool: own, schema }).watch({ queue });
+  const second = postgresBackend({ pool: own, schema }).watch({ queue });
+  expect(await watcher.wait({ max: 1, ms: 5_000, signal: never })).toBe(true);
+  const [pid] = await listenersNamed(name);
+  await pool.query('SELECT pg_terminate_backend($1)', [pid]);
+  await expect.poll(() => listenersNamed(name)).toEqual([]);
+  expect(await watcher.wait({ max: 1, ms: 5_000, signal: never })).toBe(true);
+  const woken = watcher.wait({ max: 1, ms: 5_000, signal: never });
+  await backend.add(newJob({ queue }));
+  expect(await woken).toBe(true);
+  await Promise.all([watcher.close(), second.close()]);
+  await own.end();
+});
+
+it('reports that it can not listen, and still polls', async () => {
+  const own = openPool({ connectionString: 'postgres://127.0.0.1:1/none' });
+  const watcher = postgresBackend({ pool: own, schema }).watch({ queue: 'q' });
+  await expect(watcher.wait({ max: 1, ms: 5_000, signal: never })).rejects.toMatchObject({
+    code: 'ECONNREFUSED',
+  });
+  await watcher.close();
+  await own.end();
+});
+
+it('closes while the connection it wants to listen on fails', async () => {
+  const own = openPool({ connectionString: 'postgres://127.0.0.1:1/none' });
+  const watcher = postgresBackend({ pool: own, schema }).watch({ queue: 'q' });
+  const waiting = watcher.wait({ max: 1, ms: 5_000, signal: AbortSignal.abort() });
+  await watcher.close();
+  expect(await waiting).toBe(false);
+  await own.end();
+});
+
+it('gives the connection back once when it is lost during LISTEN', async () => {
+  const own = openPool();
+  own.on('connect', (client) => {
+    client.query = () => {
+      client.emit('error', new Error('lost'));
+      return Promise.reject(new Error('no LISTEN here'));
+    };
+  });
+  const watcher = postgresBackend({ pool: own, schema }).watch({ queue: 'q' });
+  await expect(watcher.wait({ max: 1, ms: 5_000, signal: never })).rejects.toThrow('no LISTEN here');
+  await watcher.close();
+  await own.end();
+});
+
+it.each([
+  ['the pool has one connection', { max: 1 }, true],
+  ['wakeUp is false', {}, false],
+])('wakes workers of its own process without listening when %s', async (_, options, wakeUp) => {
+  const name = `quiet-${randomUUID()}`;
+  const own = openPool({ application_name: name, ...options });
+  const quiet = postgresBackend({ pool: own, schema, wakeUp });
+  const queue = randomUUID();
+  const watcher = quiet.watch({ queue });
+  const woken = watcher.wait({ max: 1, ms: 5_000, signal: never });
+  await quiet.add(newJob({ queue }));
+  expect(await woken).toBe(true);
+  expect(await listenersNamed(name)).toEqual([]);
+  await watcher.close();
+  await own.end();
+});
+
+it('keeps the listener while another worker still waits', async () => {
+  const name = `shared-${randomUUID()}`;
+  const own = openPool({ application_name: name });
+  const shared = postgresBackend({ pool: own, schema });
+  const [first, second] = [shared.watch({ queue: 'a' }), shared.watch({ queue: 'b' })];
+  await Promise.all([first, second].map((watcher) => watcher.wait({ max: 1, ms: 5_000, signal: never })));
+  await first.close();
+  expect(await listenersNamed(name)).toHaveLength(1);
+  await second.close();
+  await expect.poll(() => listenersNamed(name)).toEqual([]);
+  await own.end();
+});
+
+it('adds a job even when NOTIFY fails', async () => {
+  const own = openPool();
+  const query = async (text: string, values: unknown[]) => {
+    if (text.includes('pg_notify')) throw new Error('refused');
+    return own.query(text, values);
+  };
+  const deaf = new Proxy(own, { get: (target, key) => (key === 'query' ? query : Reflect.get(target, key)) });
+  const job = newJob({ queue: randomUUID() });
+  expect(await postgresBackend({ pool: deaf, schema }).add(job)).toMatchObject({ created: true });
+  await own.end();
 });

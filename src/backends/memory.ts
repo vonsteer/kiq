@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createBell } from '../bell.js';
 import { decodeJob, skipCorrupt } from '../codec.js';
 import { expiryOf } from '../retention.js';
 import type {
@@ -36,6 +37,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
   const now = options.now ?? Date.now;
   const entries = options.entries ?? new Map<string, MemoryEntry>();
   const windows = new Map<string, { endsAt: number; used: number }>();
+  const bell = createBell();
   let sequence = 0;
 
   function find(ref: JobRef): MemoryEntry | undefined {
@@ -81,6 +83,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
     if (!entry) return false;
     delete entry.token;
     change(entry);
+    if (isPending(entry)) void bell.ring(entry.job);
     return true;
   }
 
@@ -106,6 +109,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
         leaseUntil: 0,
         expiresAt: Number.POSITIVE_INFINITY,
       });
+      await bell.ring(job);
       return { id: job.id, created: true };
     },
 
@@ -183,6 +187,14 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       current.used += 1;
       return 0;
     },
+
+    async nextRunAt({ queue }) {
+      return inQueue(queue)
+        .filter(isPending)
+        .reduce((first, { job }) => Math.min(first, job.runAt), Number.POSITIVE_INFINITY);
+    },
+
+    watch: bell.watch,
 
     async close() {},
   };

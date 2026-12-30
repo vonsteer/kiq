@@ -29,6 +29,10 @@ export function dueKey({ runAt, insertionKey }: { runAt: number; insertionKey: s
   return `${sortable(runAt)}#${insertionKey}`;
 }
 
+export function runAtOf(dueKey: string): number {
+  return Number.parseInt(dueKey, 10);
+}
+
 export function firstDueKeyAfter(time: number): string {
   return sortable(time + 1);
 }

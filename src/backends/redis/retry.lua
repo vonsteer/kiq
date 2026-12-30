@@ -1,4 +1,4 @@
-local id, token, runAt, message = unpack(ARGV)
+local id, token, runAt, message, channel = unpack(ARGV)
 local member = heldMember(id, token)
 if not member then
   return 0
@@ -9,4 +9,5 @@ leave('active', member)
 redis.call('HDEL', key, 'token')
 redis.call('HSET', key, 'state', 'delayed', 'member', nextMember, 'runAt', runAt, 'error', message)
 enter('delayed', nextMember, runAt)
+wake(channel)
 return 1

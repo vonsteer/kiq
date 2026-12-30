@@ -6,8 +6,8 @@
 | ----------------------------------------------- | ---------------- | ------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
 | Named jobs and processors                       | Yes              | Yes                 | Yes               | [test](../test/compat-bull.test.ts)                                                                                                  |                                                       |
 | Payload types                                   | By hand          | By hand             | Yes               | [test](../test/task.test-d.ts)                                                                                                       | Inferred from the handler                             |
-| Delayed jobs                                    | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/delayed.ts)                                                                             | Up to 14 days on SQS                                  |
-| Priority                                        | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/priority.ts)                                                                            | Throws on SQS                                         |
+| Delayed jobs                                    | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/delayed.ts)                                                                             |                                                       |
+| Priority                                        | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/priority.ts)                                                                            |                                                       |
 | LIFO                                            | Yes              | Yes                 | No                |                                                                                                                                      |                                                       |
 | `attempts` with fixed or exponential `backoff`  | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/fixed-backoff.ts), [test](../test/differential/bullmq/scenarios/exponential-backoff.ts) |                                                       |
 | Custom backoff function                         | Yes              | Yes                 | No                |                                                                                                                                      |                                                       |
@@ -45,7 +45,7 @@ These differences don't throw, so read them before you migrate.
 ### Against both
 
 - Finished jobs expire. Bull and BullMQ keep them until you remove them. kiq keeps completed jobs for 1 day and failed jobs for 7 days. With `@vonsteer/kiq/bullmq`, set `removeOnComplete: { age }` and `removeOnFail: { age }`, in seconds, to change it.
-- Idle workers poll. Redis tells Bull and BullMQ workers about a new job, but an idle kiq worker looks after 1 s, and then up to every 5 s, so a job on a quiet queue can start up to 5 s late. This includes delayed jobs and retries. Set `createKiq({ backend, idleWait: { minMs: 50, maxMs: 500 } })` for a faster start and more requests to the backend.
+- Workers on DynamoDB poll unless you add SQS. On Redis and Postgres, a new job wakes an idle worker at once, as in Bull and BullMQ. On DynamoDB alone, a new job on a quiet queue can start up to 5 s late. [SQS](backends.md#wake-workers-with-sqs) fixes that.
 - Stalled jobs come back when the lease ends (`lockDuration`). Bull and BullMQ need two or three rounds of `stalledInterval`.
 - A forced close gives jobs back at once. Bull and BullMQ wait for the lock to expire, and then report the job as stalled.
 - Schedules live in your code and aren't saved in the storage. Every process that adds one has to remove it: `removeRepeatable` and `removeJobScheduler` only reach the process that calls them.
@@ -60,8 +60,7 @@ These differences don't throw, so read them before you migrate.
 
 ### On some backends
 
-- On DynamoDB and SQS, rate limit windows follow the clock, so the first one can be shorter.
-- SQS doesn't guarantee order, and its delays are whole seconds. A schedule's slot that is already due can still run once after you remove the schedule.
+- On DynamoDB, rate limit windows follow the clock, so the first one can be shorter.
 
 ## Options without effect
 
