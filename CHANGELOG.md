@@ -1,5 +1,11 @@
 # @vonsteer/kiq
 
+## 0.1.1
+
+### Patch Changes
+
+- 7551cb9: A job whose lease ends while its payload is still loading no longer starts its handler. A processor of `@vonsteer/kiq/nestjs/bull` that can't start now reports its error once instead of twice.
+
 ## 0.1.0
 
 ### Minor Changes
