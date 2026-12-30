@@ -57,6 +57,7 @@ export async function runJob(args: RunJobArgs): Promise<Outcome> {
 
 async function runHandler(args: RunJobArgs, signal: AbortSignal): Promise<unknown> {
   const job = await args.payloads.loadRecord(args.lease.job);
+  signal.throwIfAborted();
   const ctx: Ctx = { job, attempt: args.attempt, signal, log: args.log };
   args.onActive(job);
   return runThrough(args.middleware, ctx, async () => args.task.handler(job.data, ctx));
@@ -96,8 +97,7 @@ function outcomeOf(thrown: unknown, { lease, attempt, backoffDelay }: RunJobArgs
   const error = toError(thrown);
   const { attempts = 1, backoff } = lease.job.opts;
   if (isFinal(error) || attempt >= attempts) return { kind: 'failed', error };
-  const delay = backoffDelay({ attempt, ...(backoff ? { backoff } : {}) });
-  return { kind: 'retry', error, runAt: Date.now() + delay };
+  return { kind: 'retry', error, runAt: Date.now() + backoffDelay({ attempt, backoff }) };
 }
 
 function isFinal(error: Error): boolean {

@@ -1,6 +1,5 @@
 import { type DynamicModule, Module, type OnModuleInit, type Scope, SetMetadata } from '@nestjs/common';
 import { DiscoveryModule, DiscoveryService, MetadataScanner, ModuleRef } from '@nestjs/core';
-import { toError } from '../../run-job.js';
 import { type Job, Queue } from '../bull/index.js';
 import { DEFAULT_JOB_NAME } from '../bull/process-args.js';
 import type { QueueEvents, QueueOptions } from '../bull/types.js';
@@ -102,9 +101,7 @@ class BullExplorer implements OnModuleInit {
     const call = bindMethod({ moduleRef: this.#moduleRef, wrapper, method });
     if (listener) listen({ queue, listener, call });
     if (!process) return;
-    queue
-      .process(process.name ?? DEFAULT_JOB_NAME, process.concurrency ?? 1, call)
-      .catch((error) => queue.emit('error', toError(error)));
+    queue.process(process.name ?? DEFAULT_JOB_NAME, process.concurrency ?? 1, call).catch(() => {});
   }
 }
 

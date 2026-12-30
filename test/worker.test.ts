@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
 import { UnrecoverableError } from '../src/errors.js';
 import type { Handler } from '../src/task.js';
+import type { Backend, PayloadStore } from '../src/types.js';
+import { newJob } from './conformance.js';
 import { advance, recordEvents, testKiq } from './helpers.js';
 
 beforeEach(() => void vi.useFakeTimers({ now: 1_700_000_000_000 }));
@@ -272,3 +274,161 @@ it('only fails the job, not the worker, when a handler throws', async () => {
   expect(await handle.state()).toBe('completed');
   await worker.close();
 });
+
+it.each([[0], [Number.NaN]])('refuses a concurrency of %d', (concurrency) => {
+  expect(() => testKiq().worker({ concurrency })).toThrow(RangeError);
+});
+
+it('runs each job once when it is started twice', async () => {
+  const kiq = testKiq();
+  const task = kiq.task('t', async () => 1);
+  await task.kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  const events = recordEvents(worker);
+  await worker.start();
+  await worker.start();
+  await advance(50);
+  expect(events).toEqual(['active 1', 'completed 1']);
+  await worker.close();
+});
+
+it('closes when it was never started', async () => {
+  await expect(testKiq().worker({ concurrency: 1 }).close()).resolves.toBeUndefined();
+});
+
+it('reports a result the backend could not store', async () => {
+  const events = await eventsWith({
+    complete: async () => {
+      throw new Error('store down');
+    },
+  });
+  expect(events).toEqual(['active 1', 'error store down']);
+});
+
+it('keeps a job running when its lease could not be extended once', async () => {
+  const backend = memoryBackend();
+  vi.spyOn(backend, 'extend').mockRejectedValueOnce(new Error('store down'));
+  const kiq = testKiq({ backend });
+  const task = kiq.task('t', () => new Promise((resolve) => setTimeout(resolve, 2_500, 'done')));
+  await task.kiq();
+  const worker = kiq.worker({ concurrency: 1, leaseMs: 3_000 });
+  const events = recordEvents(worker);
+  await worker.start();
+  await advance(3_000);
+  expect(events).toEqual(['active 1', 'error store down', 'completed "done"']);
+  await worker.close();
+});
+
+it.each([
+  ['complete', 1, async () => 1],
+  ['retry', 2, failing],
+  ['fail', 1, failing],
+] as const)('reports no outcome when the lease is lost before %s', async (method, attempts, handler) => {
+  expect(await eventsWith({ [method]: async () => false }, { attempts, handler })).toEqual(['active 1']);
+});
+
+it('gives a claimed job back when it closes during the claim', async () => {
+  const memory = memoryBackend();
+  const claim: Backend['claim'] = async (args) => {
+    await advanceable(100);
+    return memory.claim(args);
+  };
+  const kiq = testKiq({ backend: { ...memory, claim } });
+  const handle = await kiq.task('t', async () => 1).kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(50);
+  const closed = worker.close();
+  await advance(100);
+  await closed;
+  expect(await kiq.get(handle)).toMatchObject({ state: 'waiting', attemptsMade: 0 });
+});
+
+it('closes while it waits for a rate limit', async () => {
+  const kiq = testKiq();
+  kiq.queue('default', { rateLimit: { max: 1, durationMs: 3_600_000 } });
+  const task = kiq.task('t', async () => 1);
+  await task.kiq();
+  await task.kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(1_000);
+  await worker.close();
+  expect(await kiq.counts({ queue: 'default' })).toMatchObject({ completed: 1, waiting: 1, active: 0 });
+});
+
+it('fails a stalled job even when its payload is gone', async () => {
+  const { worker, events } = await stalledWorker(async () => {
+    throw new Error('no such key');
+  });
+  await worker.start();
+  await advance(50);
+  expect(events).toEqual(['stalled', 'failed stalled']);
+  await worker.close();
+});
+
+it('gives a job back when it closes before the job starts', async () => {
+  const { worker, events, state } = await stalledWorker(async () => {
+    await advanceable(100);
+    return '"payload"';
+  }, 5);
+  await worker.start();
+  await advance(50);
+  const closed = worker.close(0);
+  await advance(500);
+  await closed;
+  expect(events).toEqual(['stalled']);
+  expect(await state()).toBe('waiting');
+});
+
+it('logs an error that nobody listens to', async () => {
+  const backend = memoryBackend();
+  const failure = new Error('connection lost');
+  vi.spyOn(backend, 'claim').mockRejectedValueOnce(failure);
+  const error = vi.fn();
+  const kiq = testKiq({ backend, logger: { ...console, error } });
+  kiq.task('t', async () => 1);
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(50);
+  expect(error.mock.calls.flat()).toContain(failure);
+  await worker.close();
+});
+
+it('turns a thrown value that is not an error into one', async () => {
+  const handler: Handler<void, never> = () => {
+    throw 'text';
+  };
+  expect(await eventsWith({}, { handler })).toEqual(['active 1', 'failed text']);
+});
+
+const advanceable = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function eventsWith(
+  changes: Partial<Backend>,
+  { attempts = 1, handler = async () => 1 }: { attempts?: number; handler?: Handler<void, unknown> } = {},
+): Promise<string[]> {
+  const kiq = testKiq({ backend: { ...memoryBackend(), ...changes } });
+  await kiq.task('t', { attempts }, handler).kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  const events = recordEvents(worker);
+  await worker.start();
+  await advance(50);
+  const closed = worker.close();
+  await advance(0);
+  await closed;
+  return events;
+}
+
+async function stalledWorker(get: PayloadStore['get'], attempts?: number) {
+  const backend = memoryBackend();
+  const kiq = testKiq({ backend, payloadStore: { thresholdBytes: 1_000, put: async () => {}, get } });
+  kiq.task('test', async (data: string) => data);
+  const job = newJob({ queue: 'default', data: { $kiq: 'key' }, opts: attempts ? { attempts } : {} });
+  await backend.add(job);
+  await backend.claim({ queue: 'default', max: 1, leaseMs: 10 });
+  await advance(20);
+  const worker = kiq.worker({ concurrency: 1 });
+  const state = async () => (await backend.get(job))?.state;
+  return { worker, events: recordEvents(worker), state };
+}
