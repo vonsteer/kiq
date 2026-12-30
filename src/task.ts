@@ -16,6 +16,12 @@ export interface Ctx {
   /** Aborts at `timeoutMs`, on shutdown, and when another worker took the job over. */
   readonly signal: AbortSignal;
   readonly log: Logger;
+  /** Replaces the data of the job, for this attempt and the next ones. */
+  updateData(data: unknown): Promise<void>;
+  /** Stores a value in `job.progress`, which the next attempt can read. */
+  updateProgress(progress: unknown): Promise<void>;
+  /** The job gets no more attempts if this one fails. */
+  discard(): void;
 }
 
 export type Handler<D, R> = (data: D, ctx: Ctx) => Promise<R> | R;

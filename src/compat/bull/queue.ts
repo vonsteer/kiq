@@ -1,7 +1,9 @@
 import { toError } from '../../run-job.js';
+import type { Ctx } from '../../task.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import type { Worker } from '../../worker.js';
 import { addAll } from '../add-all.js';
+import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { bullBackoffDelay } from './backoff.js';
 import { emitSafely, forwardEvents } from './events.js';
@@ -9,7 +11,8 @@ import { Job } from './job.js';
 import { assertQueueOptions, toKiqOptions } from './options.js';
 import { callHandler, DEFAULT_JOB_NAME, parseProcessArgs } from './process-args.js';
 import { QueueGetters } from './queue-getters.js';
-import { isTooFarAway, nextSlotOptions, toSchedule } from './repeat.js';
+import { isTooFarAway, nextSlotOptions, repeatMeta, toSchedule } from './repeat.js';
+import { listRepeatables, type Repeatable, type RepeatableJob } from './repeatable-jobs.js';
 import { type NewBullJob, newRecord, sendJob } from './send.js';
 import { useBullTimeoutError } from './timeout.js';
 import type {
@@ -41,9 +44,11 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   readonly #settings: AdvancedSettings;
   readonly #handlers: Map<string, ProcessFunction<T>> = new Map();
   readonly #jobs: WeakMap<JobRecord, Job<T>> = new WeakMap();
+  readonly #repeatables: Map<string, Repeatable> = new Map();
   readonly #workers: Worker[] = [];
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #runsScheduler = false;
+  #paused = false;
 
   constructor(name: string, options: QueueOptions) {
     assertQueueOptions(options);
@@ -89,16 +94,42 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
 
   async removeRepeatable(...args: RemoveRepeatableArgs): Promise<void> {
     const [name, { jobId, ...repeat }] = args.length === 2 ? args : ([DEFAULT_JOB_NAME, args[0]] as const);
-    await this.kiq.unschedule(toSchedule({ queue: this.name, name, jobId, repeat }).name);
+    await this.removeRepeatableByKey(toSchedule({ queue: this.name, name, jobId, repeat }).name);
+  }
+
+  /** Stops a repeat that this process added. */
+  async removeRepeatableByKey(key: string): Promise<void> {
+    if (this.#repeatables.delete(key)) await this.kiq.unschedule(key);
+  }
+
+  /** Lists the repeats that this process added. */
+  async getRepeatableJobs(start = 0, end = -1, asc = false): Promise<RepeatableJob[]> {
+    return listRepeatables({ repeatables: this.#repeatables.values(), start, end, asc });
+  }
+
+  async getRepeatableCount(): Promise<number> {
+    return this.#repeatables.size;
   }
 
   async isReady(): Promise<this> {
     return this;
   }
 
-  /** Always false, because kiq can't pause a queue. */
-  async isPaused(): Promise<boolean> {
-    return false;
+  /** Pauses the queue everywhere, or only here with `isLocal`, which waits for the running jobs. */
+  async pause(isLocal = false, doNotWaitActive = false): Promise<void> {
+    if (isLocal) await this.#pauseHere(doNotWaitActive);
+    else await this.kiq.pause({ queue: this.name });
+    emitSafely(this, () => this.emit('paused'));
+  }
+
+  async resume(isLocal = false): Promise<void> {
+    if (isLocal) this.#resumeHere();
+    else await this.kiq.resume({ queue: this.name });
+    emitSafely(this, () => this.emit('resumed'));
+  }
+
+  async isPaused(isLocal = false): Promise<boolean> {
+    return isLocal ? this.#paused : (await this.kiq.pausedQueues()).includes(this.name);
   }
 
   /** Waits for running jobs, or gives them back at once with `doNotWaitJobs`. */
@@ -124,8 +155,9 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     return added;
   }
 
-  async #addRepeatable(job: NewBullJob<T>, repeat: RepeatOptions): Promise<Job<T>> {
-    const { jobId, ...options } = job.opts;
+  async #addRepeatable(given: NewBullJob<T>, repeat: RepeatOptions): Promise<Job<T>> {
+    const { jobId, ...options } = given.opts;
+    const job = { ...given, meta: repeatMeta(repeat) };
     const schedule = toSchedule({ queue: this.name, name: job.name, jobId, repeat });
     const slot = { ...job, opts: { ...options, ...(await nextSlotOptions({ options, schedule })) } };
     const first = await this.#add(slot).catch((error) => {
@@ -135,6 +167,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     const kiq = (_: T, next: KiqJobOptions = {}): Promise<{ cancel(): Promise<boolean> }> =>
       sendJob({ kiq: this.kiq, queue: this.name, ...job, opts: { ...options, ...next } });
     this.kiq.schedule({ options, kiq }, job.data, schedule);
+    this.#repeatables.set(schedule.name, { name: job.name, jobId, schedule });
     if (!this.#runsScheduler) this.kiq.startScheduler();
     this.#runsScheduler = true;
     return first;
@@ -160,20 +193,34 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       maxStalledCount,
       backoffDelay: bullBackoffDelay,
       ...(lockDuration ? { leaseMs: lockDuration } : {}),
-      handler: (_, { job, signal }) => {
-        useBullTimeoutError({ signal, timeoutMs: job.opts.timeoutMs });
-        return this.#run(job);
+      handler: (_, ctx) => {
+        useBullTimeoutError({ signal: ctx.signal, timeoutMs: ctx.job.opts.timeoutMs });
+        return this.#run(ctx);
       },
     });
     this.#workers.push(worker);
+    if (this.#paused) void worker.pause();
     forwardEvents<T>({ worker, queue: this, maxStalledCount, toJob: (record) => this.toJob(record) });
     return worker.start();
   }
 
-  #run(record: JobRecord): Promise<unknown> {
+  async #pauseHere(doNotWaitActive: boolean): Promise<void> {
+    this.#paused = true;
+    const idle = Promise.all(this.#workers.map((worker) => worker.pause()));
+    if (!doNotWaitActive) await idle;
+  }
+
+  #resumeHere(): void {
+    this.#paused = false;
+    for (const worker of this.#workers) worker.resume();
+  }
+
+  #run(ctx: Ctx): Promise<unknown> {
+    const { job: record } = ctx;
     const handler = this.#handlers.get(record.name) ?? this.#handlers.get('*');
     if (!handler) throw new Error(`Missing process handler for job type ${record.name}`);
     const job = this.toJob(record);
+    setContext(job, ctx);
     const jobPromise = callHandler(handler, job);
     emitSafely(this, () => this.emit('active', job, jobPromise, 'waiting'));
     return jobPromise;

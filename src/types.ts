@@ -34,7 +34,12 @@ export interface JobProgress {
   attemptsMade: number;
   stalledCount: number;
   startedAt?: number;
+  /** What the handler last passed to `ctx.updateProgress`. It survives retries. */
+  progress?: unknown;
 }
+
+/** What a handler can change about the job it runs. */
+export type JobChange = { data: unknown } | { progress: unknown };
 
 export type JobStatus<R = unknown> =
   | { state: 'waiting' | 'delayed' | 'active'; lastError?: string }
@@ -75,6 +80,7 @@ export interface Backend {
   add(job: NewJob): Promise<AddResult>;
   claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]>;
   extend(args: { lease: Lease; leaseMs: number }): Promise<boolean>;
+  update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   retry(args: { lease: Lease; error: string; runAt: number }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
@@ -84,6 +90,9 @@ export interface Backend {
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
   rateLimit(args: { key: string; max: number; windowMs: number }): Promise<number>;
+  setPaused(args: { queue: string; paused: boolean }): Promise<void>;
+  /** Every queue that is paused. Workers ask for this every few seconds. */
+  pausedQueues(): Promise<string[]>;
   /** When the first waiting or delayed job may start, or `Infinity` without one. Left out if `watch` always tells. */
   nextRunAt?(args: { queue: string }): Promise<number>;
   watch(args: { queue: string }): Watcher;

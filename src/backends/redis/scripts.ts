@@ -13,6 +13,7 @@ import release from './release.lua';
 import remove from './remove.lua';
 import retry from './retry.lua';
 import shared from './shared.lua';
+import update from './update.lua';
 
 export type RedisClient = Redis | Cluster;
 
@@ -27,7 +28,8 @@ export type QueueScript =
   | 'nextRunAt'
   | 'release'
   | 'remove'
-  | 'retry';
+  | 'retry'
+  | 'update';
 
 export interface Script {
   text: string;
@@ -56,6 +58,7 @@ export const queueScripts: Record<QueueScript, Script> = {
   release: queueScript(release),
   remove: queueScript(remove),
   retry: queueScript(retry),
+  update: queueScript(update),
 };
 
 export async function runScript(args: {

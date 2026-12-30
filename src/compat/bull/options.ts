@@ -1,4 +1,5 @@
 import type { Backoff, JobOptions as KiqJobOptions } from '../../types.js';
+import { fromKeepMs, KEEP_KEYS, type KeepJobs, toKeepMs } from '../keep-jobs.js';
 import type { BackoffOptions, JobOptions, QueueOptions } from './types.js';
 import { assertKnownKeys, unsupported } from './unsupported.js';
 
@@ -53,8 +54,10 @@ export function toKiqOptions(opts: Omit<JobOptions, 'repeat'>): KiqJobOptions {
   if (jobId) converted.jobId = jobId;
   if (opts.backoff) converted.backoff = toKiqBackoff(opts.backoff);
   if (opts.timeout) converted.timeoutMs = toNumber('timeout', opts.timeout);
-  if (isRemoved('removeOnComplete', opts.removeOnComplete)) converted.keepCompletedMs = 0;
-  if (isRemoved('removeOnFail', opts.removeOnFail)) converted.keepFailedMs = 0;
+  const keepCompletedMs = toCheckedKeepMs('removeOnComplete', opts.removeOnComplete);
+  const keepFailedMs = toCheckedKeepMs('removeOnFail', opts.removeOnFail);
+  if (keepCompletedMs !== undefined) converted.keepCompletedMs = keepCompletedMs;
+  if (keepFailedMs !== undefined) converted.keepFailedMs = keepFailedMs;
   return converted;
 }
 
@@ -66,8 +69,8 @@ export function toBullOptions(opts: KiqJobOptions): JobOptions {
     jobId: opts.jobId,
     priority: opts.priority === NO_PRIORITY ? undefined : opts.priority,
     timeout: opts.timeoutMs,
-    removeOnComplete: opts.keepCompletedMs === 0 ? true : undefined,
-    removeOnFail: opts.keepFailedMs === 0 ? true : undefined,
+    removeOnComplete: toRemoveOption(opts.keepCompletedMs),
+    removeOnFail: toRemoveOption(opts.keepFailedMs),
   };
 }
 
@@ -92,8 +95,11 @@ function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   return { type, delay: toNumber('backoff.delay', delay) };
 }
 
-function isRemoved(name: string, value: unknown): boolean {
-  if (value === true) return true;
-  if (value === undefined || value === false) return false;
-  throw unsupported(`${name} with a number or an object`);
+function toCheckedKeepMs(name: string, keep: boolean | number | KeepJobs | undefined): number | undefined {
+  if (typeof keep === 'object') assertKnownKeys({ options: keep, known: KEEP_KEYS, prefix: `${name}.` });
+  return toKeepMs(keep);
+}
+
+function toRemoveOption(keepMs: number | undefined): boolean | KeepJobs | undefined {
+  return keepMs === undefined ? undefined : fromKeepMs(keepMs);
 }

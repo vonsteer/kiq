@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { type BackoffDelay, backoffDelay } from './backoff.js';
-import { createIdle } from './idle.js';
-import type { KiqRuntime, RateLimit } from './kiq.js';
+import { Consumer } from './consumer.js';
+import type { KiqRuntime } from './kiq.js';
 import { type Outcome, runJob, toError } from './run-job.js';
 import type { Handler, RegisteredTask } from './task.js';
 import { sleep } from './timers.js';
@@ -29,6 +29,7 @@ export interface WorkerEvents {
   retrying: [job: JobRecord, error: Error];
   failed: [job: JobRecord, error: Error];
   stalled: [job: JobRecord];
+  progress: [job: JobRecord, progress: unknown];
   error: [error: Error];
 }
 
@@ -39,11 +40,10 @@ export class Worker extends EventEmitter<WorkerEvents> {
   readonly #runtime: KiqRuntime;
   readonly #options: WorkerOptions;
   readonly #leaseMs: number;
-  readonly #closing: AbortController = new AbortController();
   readonly #shutdown: AbortController = new AbortController();
-  readonly #running: Set<Promise<void>> = new Set();
-  #loops: Promise<void>[] = [];
-  #started = false;
+  readonly #consumers: Map<string, Consumer> = new Map();
+  #watching: { stop(): Promise<void> } | undefined;
+  #paused = false;
   #closed: Promise<void> | undefined;
 
   constructor(runtime: KiqRuntime, options: WorkerOptions) {
@@ -55,11 +55,24 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async start(): Promise<void> {
-    if (this.#started) return;
-    this.#started = true;
-    this.#runtime.scheduler.start();
-    const queues = this.#options.queues ?? this.#runtime.tasks.queues();
-    this.#loops = [...new Set(queues)].map((queue) => this.#consume(queue));
+    if (this.#watching || this.#closed) return;
+    const { scheduler, tasks, pauses } = this.#runtime;
+    scheduler.start();
+    for (const queue of this.#options.queues ?? tasks.queues()) {
+      this.#consumers.set(queue, this.#createConsumer(queue));
+    }
+    this.#watching = pauses.watch(() => this.#update());
+  }
+
+  /** Stops taking jobs in this worker. Resolves when its running jobs are done. */
+  async pause(): Promise<void> {
+    this.#paused = true;
+    await this.#stopConsumers();
+  }
+
+  resume(): void {
+    this.#paused = false;
+    this.#update();
   }
 
   /** Stops claiming, waits for running jobs, then gives back the ones still running after `timeoutMs`. */
@@ -69,95 +82,40 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #close(timeoutMs: number): Promise<void> {
-    this.#closing.abort();
+    this.#paused = true;
     const finished = new AbortController();
-    const drained = this.#drain().finally(() => finished.abort());
+    const drained = this.#stopConsumers().finally(() => finished.abort());
     await Promise.race([drained, sleep(timeoutMs, finished.signal)]);
     this.#shutdown.abort();
     await drained;
-    if (this.#started) await this.#runtime.scheduler.stop();
+    if (!this.#watching) return;
+    await Promise.all([this.#runtime.scheduler.stop(), this.#watching.stop()]);
   }
 
-  async #drain(): Promise<void> {
-    await Promise.all(this.#loops);
-    await Promise.all(this.#running);
+  async #stopConsumers(): Promise<void> {
+    await Promise.all([...this.#consumers.values()].map((consumer) => consumer.stop()));
   }
 
-  async #consume(queue: string): Promise<void> {
-    const { backend, idleWait } = this.#runtime;
-    const { signal } = this.#closing;
-    const idle = createIdle({ backend, queue, idleWait, signal });
-    const stopped = new Promise<void>((resolve) => {
-      signal.addEventListener('abort', () => resolve(), { once: true });
+  #update(): void {
+    for (const [queue, consumer] of this.#consumers) {
+      if (this.#paused || this.#closed || this.#runtime.pauses.isPaused(queue)) void consumer.stop();
+      else consumer.start();
+    }
+  }
+
+  #createConsumer(queue: string): Consumer {
+    return new Consumer({
+      runtime: this.#runtime,
+      queue,
+      concurrency: this.#options.concurrency,
+      leaseMs: this.#leaseMs,
+      run: (lease) => this.#process(lease),
+      giveBack: (lease) => this.#release(lease),
+      onError: (error) => this.#report(error),
     });
-    const running = new Set<Promise<void>>();
-    while (!signal.aborted) {
-      const free = this.#options.concurrency - running.size;
-      if (free <= 0) {
-        await Promise.race([...running, stopped]);
-        continue;
-      }
-      try {
-        const lookedAt = Date.now();
-        const leases = await this.#claim(queue, free);
-        for (const lease of leases) this.#track(running, lease);
-        if (leases.length > 0) idle.reset();
-        else await idle.wait({ max: free, lookedAt });
-      } catch (error) {
-        this.#report(error);
-        await idle.backOff();
-      }
-    }
-    await idle.close().catch((error) => this.#report(error));
-  }
-
-  #track(running: Set<Promise<void>>, lease: Lease): void {
-    const run = this.#process(lease)
-      .catch((error) => this.#report(error))
-      .finally(() => {
-        running.delete(run);
-        this.#running.delete(run);
-      });
-    running.add(run);
-    this.#running.add(run);
-  }
-
-  #claim(queue: string, max: number): Promise<Lease[]> {
-    const limit = this.#runtime.rateLimits.get(queue);
-    if (limit) return this.#claimWithinRateLimit(queue, limit);
-    return this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs });
-  }
-
-  async #claimWithinRateLimit(queue: string, limit: RateLimit): Promise<Lease[]> {
-    const { backend } = this.#runtime;
-    const { signal } = this.#closing;
-    while (!signal.aborted) {
-      const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs });
-      if (!lease) return [];
-      const waitMs = await this.#takeRateLimit(lease, limit);
-      if (waitMs === 0) return [lease];
-      await sleep(waitMs, signal);
-    }
-    return [];
-  }
-
-  async #takeRateLimit(lease: Lease, limit: RateLimit): Promise<number> {
-    const { backend } = this.#runtime;
-    let waitMs = -1;
-    try {
-      waitMs = await backend.rateLimit({
-        key: lease.job.queue,
-        max: limit.max,
-        windowMs: limit.durationMs,
-      });
-    } finally {
-      if (waitMs !== 0) await backend.release({ lease });
-    }
-    return waitMs;
   }
 
   async #process(lease: Lease): Promise<void> {
-    if (this.#closing.signal.aborted) return this.#release(lease);
     if (lease.stalled) this.emit('stalled', await this.#withPayload(lease.job));
     const task = this.#findTask(lease.job);
     if (!task) return this.#fail(lease, new Error(`no task named ${lease.job.name}`));
@@ -183,6 +141,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
         job = loaded;
         this.emit('active', job);
       },
+      onProgress: (progress) => this.emit('progress', job, progress),
       onError: (error) => this.#report(error),
     });
     await this.#settle({ lease, job, outcome });

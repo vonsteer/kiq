@@ -34,6 +34,9 @@ export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }
       return true;
     },
 
+    /** The message can't change, so the next one takes the change along with the job. */
+    update: async () => true,
+
     complete: async () => true,
 
     async fail({ lease, error }) {

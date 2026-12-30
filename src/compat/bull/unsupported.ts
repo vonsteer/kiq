@@ -10,19 +10,14 @@ const QUEUE_METHODS = [
   'getJobLogs',
   'getMetrics',
   'getNextJob',
-  'getRepeatableCount',
-  'getRepeatableJobs',
   'getStalledCount',
   'getWorkers',
   'multi',
   'nextRepeatableJob',
   'obliterate',
   'parseClientList',
-  'pause',
   'removeDebounceKey',
   'removeJobs',
-  'removeRepeatableByKey',
-  'resume',
   'retryJob',
   'retryJobs',
   'setWorkerName',
@@ -31,20 +26,16 @@ const QUEUE_METHODS = [
 ] as const;
 
 const JOB_METHODS = [
-  'discard',
   'extendLock',
-  'isDiscarded',
   'lockKey',
   'log',
   'moveToCompleted',
   'moveToDelayed',
   'moveToFailed',
-  'progress',
   'promote',
   'releaseLock',
   'retry',
   'takeLock',
-  'update',
 ] as const;
 
 const EVENTS: readonly unknown[] = [
@@ -54,10 +45,7 @@ const EVENTS: readonly unknown[] = [
   'drained',
   'duplicated',
   'lock-extension-failed',
-  'paused',
-  'progress',
   'removed',
-  'resumed',
 ];
 
 type Unsupported<Name extends string> = Record<Name, (...args: unknown[]) => never>;

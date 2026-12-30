@@ -189,6 +189,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       return true;
     },
 
+    update: async ({ lease, change }) =>
+      heldBy(lease) !== undefined && modeOf(lease.job.queue).update({ lease, change }),
+
     complete: ({ lease, result }) => settle(lease, ({ mode }) => mode.complete({ lease, result })),
     fail: ({ lease, error }) => settle(lease, ({ mode }) => mode.fail({ lease, error })),
     retry: ({ lease, ...retry }) =>
@@ -202,6 +205,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     get: async (ref) => rowsFor({ ...ref, option: 'reading a job' }).get(ref),
     counts: async (args) => rowsFor({ ...args, option: 'counting jobs' }).counts(args),
     rateLimit: async (limit) => rowsFor({ option: 'a rate limit' }).rateLimit(limit),
+
+    setPaused: async (args) => rowsFor({ option: 'pausing a queue' }).setPaused(args),
+    pausedQueues: async () => rows?.pausedQueues() ?? [],
 
     async list(args) {
       const option = `listing ${args.state} jobs`;

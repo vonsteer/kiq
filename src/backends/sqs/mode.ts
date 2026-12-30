@@ -1,4 +1,4 @@
-import type { AddResult, JobRecord, Lease, NewJob } from '../../types.js';
+import type { AddResult, JobChange, JobRecord, Lease, NewJob } from '../../types.js';
 import type { Delivery } from './lane.js';
 
 /** Where the state of a job lives. `light` keeps it in the message, and `tracked` in a DynamoDB row. */
@@ -8,6 +8,7 @@ export interface Mode {
   open(delivery: Delivery): Promise<Lease | null>;
   /** Sends the message for the next run. Without `retry`, the attempt is given back. */
   requeue(args: { lease: Lease; dedupeKey: string; retry?: Retry }): Promise<boolean>;
+  update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
 }

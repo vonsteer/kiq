@@ -12,7 +12,7 @@ import { KiqUnsupportedError } from '../src/errors.js';
 import type { Kiq } from '../src/kiq.js';
 import type { Backend } from '../src/types.js';
 import { newJob } from './conformance.js';
-import { advance, testKiq } from './helpers.js';
+import { advance, testKiq, until } from './helpers.js';
 
 const NOW = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -34,7 +34,6 @@ const ids = (jobs: Job[]): string[] => jobs.map(({ id }) => id);
 const boom = async (): Promise<never> => {
   throw new Error('boom');
 };
-const until = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('new Queue', () => {
   it('is both the default and a named export', () => {
@@ -148,8 +147,8 @@ describe('add', () => {
     ['stackTraceLimit', { stackTraceLimit: 1 }],
     ['debounce', { debounce: { id: 'x' } }],
     ['typo', { typo: 1 }],
-    ['removeOnComplete with a number or an object', { removeOnComplete: 10 }],
-    ['removeOnFail with a number or an object', { removeOnFail: { age: 1 } }],
+    ['removeOnComplete.limit', { removeOnComplete: { age: 1, limit: 1 } }],
+    ['removeOnFail.limit', { removeOnFail: { limit: 1 } }],
     ['backoff.type jitter', { backoff: { type: 'jitter' } }],
     ['backoff.options', { backoff: { type: 'fixed', options: {} } }],
     ['priority 2097152 (outside 1 to 2097151)', { priority: 2_097_152 }],
@@ -167,6 +166,7 @@ describe('add', () => {
 
   it('refuses a number that is not one', async () => {
     const { queue } = createQueue();
+    await expect(queue.add({}, { removeOnFail: { age: Number.NaN } })).rejects.toThrow(TypeError);
     await expect(queue.add({}, { delay: Number.NaN })).rejects.toThrow(TypeError);
   });
 
@@ -249,6 +249,42 @@ describe('repeat', () => {
     await queue.removeRepeatable(every);
     await advance(30_000);
     expect(await queue.count()).toBe(0);
+    await queue.close();
+  });
+
+  it('lists repeats by their next run, and removes one by its key', async () => {
+    const { queue } = createQueue();
+    await queue.add('fast', {}, { repeat: every, jobId: 5 });
+    await queue.add('daily', {}, { repeat: { cron: '0 12 * * *', tz: 'UTC' } });
+    await queue.add('yearly', {}, { repeat: { cron: '0 0 1 6 *' } });
+    const fast = { name: 'fast', id: '5', endDate: null, tz: null, cron: null, every: 10_000 };
+    const daily = { name: 'daily', id: null, endDate: null, tz: 'UTC', cron: '0 12 * * *', every: null };
+    const yearly = { name: 'yearly', tz: null, cron: '0 0 1 6 *' };
+    expect(await queue.getRepeatableJobs(0, -1, true)).toMatchObject([
+      { ...fast, next: Date.now() + 10_000 },
+      { ...daily, next: Date.parse('2023-11-15T12:00:00Z') },
+      yearly,
+    ]);
+    expect(await queue.getRepeatableJobs()).toMatchObject([yearly, daily, fast]);
+    expect(await queue.getRepeatableJobs(1, 1)).toMatchObject([daily]);
+    for (const { key, name } of await queue.getRepeatableJobs()) {
+      if (name === 'fast') await queue.removeRepeatableByKey(key);
+    }
+    expect(await queue.getRepeatableCount()).toBe(2);
+    expect((await queue.getDelayed()).map(({ name }) => name)).not.toContain('fast');
+    await queue.removeRepeatableByKey('unknown');
+    await queue.close();
+  });
+
+  it('shows the repeat in the options of each scheduled job', async () => {
+    const { queue } = createQueue();
+    const seen: unknown[] = [];
+    void queue.process(async (job) => void seen.push(job.opts.repeat));
+    const job = await queue.add({}, { repeat: every });
+    expect(job.opts.repeat).toEqual(every);
+    await queue.add({});
+    await advance(20_500);
+    expect(seen).toEqual([undefined, every, every]);
     await queue.close();
   });
 
@@ -492,23 +528,16 @@ describe('attemptsMade and events', () => {
     await queue.close();
   });
 
-  it.each([
-    'global:completed',
-    'global:failed',
-    'progress',
-    'paused',
-    'resumed',
-    'drained',
-    'cleaned',
-    'removed',
-    'duplicated',
-  ])('refuses listeners for %s', (event) => {
-    const { queue } = createQueue();
-    const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: '@vonsteer/kiq/bull' });
-    for (const method of [queue.on, queue.once, queue.addListener]) {
-      expect(() => Reflect.apply(method, queue, [event, () => {}])).toThrow(expected);
-    }
-  });
+  it.each(['global:completed', 'global:failed', 'drained', 'cleaned', 'removed', 'duplicated'])(
+    'refuses listeners for %s',
+    (event) => {
+      const { queue } = createQueue();
+      const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: '@vonsteer/kiq/bull' });
+      for (const method of [queue.on, queue.once, queue.addListener]) {
+        expect(() => Reflect.apply(method, queue, [event, () => {}])).toThrow(expected);
+      }
+    },
+  );
 });
 
 describe('Job', () => {
@@ -659,6 +688,24 @@ describe('reading jobs', () => {
   });
 });
 
+describe('removeOnComplete and removeOnFail', () => {
+  it.each<[JobOptions['removeOnComplete'], number | undefined, JobOptions['removeOnComplete']]>([
+    [true, 0, true],
+    [0, 0, true],
+    [{ count: 0 }, 0, true],
+    [{ age: 60, count: 5 }, 60_000, { age: 60 }],
+    [{ count: 5 }, undefined, undefined],
+    [100, undefined, undefined],
+    [false, undefined, undefined],
+  ])('takes %j', async (keep, keepMs, shown) => {
+    const { queue, kiq } = createQueue({ defaultJobOptions: { removeOnComplete: keep } });
+    const { id, opts } = await queue.add({}, { removeOnFail: keep });
+    const record = await kiq.get({ queue: 'mail', id });
+    expect([record?.opts.keepCompletedMs, record?.opts.keepFailedMs]).toEqual([keepMs, keepMs]);
+    expect([opts.removeOnComplete, opts.removeOnFail]).toEqual([shown, shown]);
+  });
+});
+
 describe('close', () => {
   it('waits for the running job, then resolves process', async () => {
     const { queue } = createQueue();
@@ -695,17 +742,133 @@ describe('close', () => {
   });
 });
 
+describe('a running job', () => {
+  it('keeps its progress and new data for the next attempt', async () => {
+    const { queue } = createQueue<{ page: number }>();
+    const seen: unknown[] = [];
+    const events: unknown[] = [];
+    queue.on('progress', (job, progress) => events.push([job.id, progress]));
+    void queue.process(async (job) => {
+      seen.push([job.data, job.progress()]);
+      await job.update({ page: job.data.page + 1 });
+      await job.progress({ done: [job.attemptsMade] });
+      seen.push([job.data, job.progress()]);
+      if (job.attemptsMade === 0) throw new Error('boom');
+    });
+    const { id } = await queue.add({ page: 1 }, { attempts: 2 });
+    await advance(1_000);
+    expect(seen).toEqual([
+      [{ page: 1 }, 0],
+      [{ page: 2 }, { done: [0] }],
+      [{ page: 2 }, { done: [0] }],
+      [{ page: 3 }, { done: [1] }],
+    ]);
+    expect(events).toEqual([
+      [id, { done: [0] }],
+      [id, { done: [1] }],
+    ]);
+    const stored = await queue.getJob(id);
+    expect(stored?.data).toEqual({ page: 3 });
+    expect(stored?.toJSON()).toMatchObject({ progress: { done: [1] } });
+    await queue.close();
+  });
+
+  it('is not retried once it is discarded', async () => {
+    const { queue } = createQueue();
+    const discarded: boolean[] = [];
+    void queue.process(async (job) => {
+      discarded.push(job.isDiscarded());
+      await job.discard();
+      discarded.push(job.isDiscarded());
+      throw new Error('boom');
+    });
+    const { id } = await queue.add({}, { attempts: 5 });
+    await advance(1_000);
+    expect(discarded).toEqual([false, true]);
+    expect(await queue.getJob(id)).toMatchObject({ failedReason: 'boom', attemptsMade: 1 });
+    expect(await queue.getFailedCount()).toBe(1);
+    await queue.close();
+  });
+
+  it('can only be changed by its own processor', async () => {
+    const { queue } = createQueue();
+    const job = await queue.add({});
+    const refused = (method: string) =>
+      new KiqUnsupportedError({
+        option: `job.${method} outside the processor of the job`,
+        by: '@vonsteer/kiq/bull',
+      });
+    await expect(job.update({})).rejects.toEqual(refused('update'));
+    await expect(job.progress(1)).rejects.toEqual(refused('progress'));
+    await expect(job.discard()).rejects.toEqual(refused('discard'));
+    expect(job.progress()).toBe(0);
+  });
+});
+
+describe('pause and resume', () => {
+  it('pauses this queue object, waits for its running jobs, and stays paused for new processors', async () => {
+    const { queue } = createQueue();
+    const steps: string[] = [];
+    queue.on('paused', () => steps.push('paused'));
+    queue.on('resumed', () => steps.push('resumed'));
+    void queue.process('a', async () => {
+      steps.push('start');
+      await until(500);
+      steps.push('end');
+    });
+    await queue.add('a', {});
+    await advance(100);
+    const paused = queue.pause(true);
+    await advance(1_000);
+    await paused;
+    void queue.process('b', async () => void steps.push('b'));
+    await queue.add('b', {});
+    await advance(1_000);
+    expect(steps).toEqual(['start', 'end', 'paused']);
+    expect([await queue.isPaused(true), await queue.isPaused()]).toEqual([true, false]);
+    await queue.resume(true);
+    await advance(100);
+    expect(steps.slice(3)).toEqual(['resumed', 'b']);
+    expect(await queue.isPaused(true)).toBe(false);
+    await queue.close();
+  });
+
+  it('does not wait for running jobs when asked not to', async () => {
+    const { queue } = createQueue();
+    void queue.process(() => until(500));
+    const { id } = await queue.add({});
+    await advance(100);
+    await queue.pause(true, true);
+    expect(await (await queue.getJob(id))?.isActive()).toBe(true);
+    await advance(500);
+    await queue.close();
+  });
+
+  it('pauses the queue for everyone', async () => {
+    const { queue, kiq } = createQueue();
+    const seen: unknown[] = [];
+    void queue.process(async (job) => void seen.push(job.data));
+    await advance(10);
+    await queue.pause();
+    expect([await queue.isPaused(), await queue.isPaused(true)]).toEqual([true, false]);
+    expect(await kiq.pausedQueues()).toEqual([queue.name]);
+    await queue.add(['job']);
+    await advance(1_000);
+    expect(seen).toEqual([]);
+    await queue.resume();
+    await advance(100);
+    expect(seen).toEqual([['job']]);
+    await queue.close();
+  });
+});
+
 describe('what kiq does not do', () => {
   it.each([
-    'pause',
-    'resume',
     'empty',
     'clean',
     'obliterate',
     'retryJobs',
     'removeJobs',
-    'getRepeatableJobs',
-    'removeRepeatableByKey',
     'getJobLogs',
     'getMetrics',
     'getWorkers',
@@ -722,12 +885,9 @@ describe('what kiq does not do', () => {
   });
 
   it.each([
-    'progress',
     'log',
     'retry',
     'promote',
-    'update',
-    'discard',
     'moveToCompleted',
     'moveToFailed',
     'lockKey',

@@ -1,5 +1,6 @@
 import type { BackoffDelay } from './backoff.js';
 import { KiqPayloadTooLargeError, KiqTimeoutError, UnrecoverableError } from './errors.js';
+import { createJobChanges } from './job-changes.js';
 import { type Middleware, runThrough } from './middleware.js';
 import { jsonBytes, type Payloads } from './payload.js';
 import type { Ctx, Logger, RegisteredTask } from './task.js';
@@ -25,6 +26,7 @@ export interface RunJobArgs {
   middleware: readonly Middleware[];
   log: Logger;
   onActive: (job: JobRecord) => void;
+  onProgress: (progress: unknown) => void;
   onError: (error: unknown) => void;
 }
 
@@ -39,26 +41,32 @@ class LeaseEndedError extends Error {
 export async function runJob(args: RunJobArgs): Promise<Outcome> {
   const { lease, payloads } = args;
   const controller = new AbortController();
+  let isDiscarded = false;
+  const discard = (): void => {
+    isDiscarded = true;
+  };
   const stopWatching = watchLease(args, controller);
   try {
     const result = await Promise.race([
-      runHandler(args, controller.signal),
+      runHandler({ ...args, discard, signal: controller.signal }),
       rejectOnAbort(controller.signal),
     ]);
-    const usedBytes = jsonBytes(lease.job.data);
+    const usedBytes = jsonBytes([lease.job.data, lease.job.progress]);
     const stored = await payloads.offload({ ref: lease.job, value: result, usedBytes });
     return { kind: 'completed', stored, result };
   } catch (error) {
-    return outcomeOf(controller.signal.aborted ? controller.signal.reason : error, args);
+    const thrown = controller.signal.aborted ? controller.signal.reason : error;
+    return outcomeOf({ ...args, thrown, isDiscarded });
   } finally {
     stopWatching();
   }
 }
 
-async function runHandler(args: RunJobArgs, signal: AbortSignal): Promise<unknown> {
+async function runHandler(args: RunJobArgs & Pick<Ctx, 'signal' | 'discard'>): Promise<unknown> {
+  const { signal, attempt, log, discard } = args;
   const job = await args.payloads.loadRecord(args.lease.job);
   signal.throwIfAborted();
-  const ctx: Ctx = { job, attempt: args.attempt, signal, log: args.log };
+  const ctx: Ctx = { job, attempt, signal, log, discard, ...createJobChanges({ ...args, job }) };
   args.onActive(job);
   return runThrough(args.middleware, ctx, async () => args.task.handler(job.data, ctx));
 }
@@ -92,11 +100,12 @@ function rejectOnAbort(signal: AbortSignal): Promise<never> {
   });
 }
 
-function outcomeOf(thrown: unknown, { lease, attempt, backoffDelay }: RunJobArgs): Outcome {
+function outcomeOf(args: RunJobArgs & { thrown: unknown; isDiscarded: boolean }): Outcome {
+  const { thrown, isDiscarded, lease, attempt, backoffDelay } = args;
   if (thrown instanceof LeaseEndedError) return { kind: thrown.kind };
   const error = toError(thrown);
   const { attempts = 1, backoff } = lease.job.opts;
-  if (isFinal(error) || attempt >= attempts) return { kind: 'failed', error };
+  if (isDiscarded || isFinal(error) || attempt >= attempts) return { kind: 'failed', error };
   return { kind: 'retry', error, runAt: Date.now() + backoffDelay({ attempt, backoff }) };
 }
 

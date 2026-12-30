@@ -1,10 +1,10 @@
-import { CronExpressionParser } from 'cron-parser';
 import { KiqUnsupportedError } from './errors.js';
 import { DEFAULT_KEEP_COMPLETED_MS, DEFAULT_KEEP_FAILED_MS } from './retention.js';
+import { type ScheduleOptions, slotFinder } from './slots.js';
 import { startTimer } from './timers.js';
 import type { JobOptions } from './types.js';
 
-export type ScheduleOptions = { name: string } & ({ cron: string; tz?: string } | { every: number });
+export type { ScheduleOptions };
 
 /** What the scheduler needs from a task. */
 export interface Schedulable<D> {
@@ -114,19 +114,6 @@ export function createScheduler(args: { maxDelayMs: number; onError: (error: unk
 function ignoreUnsupported(error: unknown): boolean {
   if (error instanceof KiqUnsupportedError) return false;
   throw error;
-}
-
-function slotFinder(options: ScheduleOptions): (after: number) => number {
-  if ('every' in options) {
-    const { every } = options;
-    if (!(every > 0)) throw new RangeError(`every must be over 0 ms, got ${every}`);
-    return (after) => (Math.floor(after / every) + 1) * every;
-  }
-  const { cron, tz } = options;
-  return (after) =>
-    CronExpressionParser.parse(cron, { currentDate: new Date(after), ...(tz ? { tz } : {}) })
-      .next()
-      .getTime();
 }
 
 function slotOptions(args: { task: Schedulable<never>; slot: number; name: string }): JobOptions {

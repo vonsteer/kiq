@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { sleep } from '../../timers.js';
-import type { Lease } from '../../types.js';
 import type { Delivery } from './lane.js';
 import type { Mail } from './mail.js';
 import { addressOf } from './message.js';
@@ -61,7 +60,8 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
       return rows.requeue({ lease, version, retry });
     },
 
-    complete: (args: { lease: Lease; result: unknown }) => rows.complete(args),
+    update: (args) => rows.update(args),
+    complete: (args) => rows.complete(args),
     fail: (args) => rows.fail(args),
   };
 }

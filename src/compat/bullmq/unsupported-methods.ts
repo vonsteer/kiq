@@ -23,8 +23,6 @@ export const JOB_METHODS = [
   'removeUnprocessedChildren',
   'retry',
   'toFlowEntry',
-  'updateData',
-  'updateProgress',
   'waitUntilFinished',
 ] as const;
 
@@ -66,9 +64,7 @@ export const QUEUE_METHODS = [
   'getWorkers',
   'getWorkersCount',
   'isMaxed',
-  'isPaused',
   'obliterate',
-  'pause',
   'promoteJobs',
   'rateLimit',
   'recordJobCountsMetric',
@@ -79,7 +75,6 @@ export const QUEUE_METHODS = [
   'removeGlobalRateLimit',
   'removeOrphanedJobs',
   'removeRateLimitKey',
-  'resume',
   'retryJobs',
   'setGlobalConcurrency',
   'setGlobalRateLimit',
@@ -96,11 +91,8 @@ export const WORKER_METHODS = [
   'extendJobLocks',
   'getBackend',
   'getNextJob',
-  'isPaused',
-  'pause',
   'processJob',
   'rateLimit',
-  'resume',
   'startStalledCheckTimer',
   'trace',
 ] as const;

@@ -1,10 +1,13 @@
 import { trustTaskType } from '../../codec.js';
 import { KiqTimeoutError } from '../../errors.js';
 import type { JobHandle } from '../../handle.js';
+import type { Ctx } from '../../task.js';
 import type { JobRecord } from '../../types.js';
+import { contextOf } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { toBullOptions } from './options.js';
 import type { Queue } from './queue.js';
+import { repeatOf } from './repeat.js';
 import type { JobOptions, JobStatus } from './types.js';
 import { addUnsupportedJobMethods, type UnsupportedJobMethods, unsupported } from './unsupported.js';
 
@@ -29,6 +32,8 @@ export class Job<T = Untyped> {
   finishedOn: number | undefined;
   returnvalue: unknown;
   failedReason: string | undefined;
+  #progress: unknown;
+  #isDiscarded = false;
   readonly #handle: JobHandle<unknown>;
 
   constructor(args: { queue: Queue<T>; handle: JobHandle<unknown>; record: JobRecord }) {
@@ -38,7 +43,7 @@ export class Job<T = Untyped> {
     this.name = record.name;
     this.queue = queue;
     this.data = trustTaskType<T>(record.data);
-    this.opts = toBullOptions(record.opts);
+    this.opts = { ...toBullOptions(record.opts), repeat: repeatOf(record.meta) };
     this.attemptsMade = failedAttempts(record);
     this.timestamp = record.createdAt;
     this.delay = record.state === 'delayed' && record.attemptsMade === 0 ? delay : 0;
@@ -46,11 +51,37 @@ export class Job<T = Untyped> {
     this.finishedOn = 'finishedAt' in record ? record.finishedAt : undefined;
     this.returnvalue = record.state === 'completed' ? record.result : null;
     this.failedReason = failedReason(record);
+    this.#progress = record.progress ?? 0;
     this.#handle = handle;
   }
 
   get stacktrace(): never {
     throw unsupported('job.stacktrace');
+  }
+
+  /** Replaces the data of the job. Only its processor can. */
+  async update(data: T): Promise<void> {
+    const context = this.#context('update');
+    this.data = data;
+    await context.updateData(data);
+  }
+
+  /** Returns the progress, or stores a new one. Only the processor of the job can store it. */
+  progress(): Untyped;
+  progress(value: unknown): Promise<void>;
+  progress(value?: unknown): unknown {
+    if (value === undefined) return this.#progress;
+    return this.#setProgress(value);
+  }
+
+  /** The job is not retried if this attempt fails. */
+  async discard(): Promise<void> {
+    this.#context('discard').discard();
+    this.#isDiscarded = true;
+  }
+
+  isDiscarded(): boolean {
+    return this.#isDiscarded;
   }
 
   /** Removes the job if it is waiting or delayed. */
@@ -109,11 +140,24 @@ export class Job<T = Untyped> {
     const { id, name, data, opts, delay, timestamp, attemptsMade } = this;
     return {
       ...{ id, name, data: data || {}, opts, delay, timestamp, attemptsMade },
+      progress: this.#progress,
       failedReason: this.failedReason,
       returnvalue: this.returnvalue || null,
       finishedOn: this.finishedOn ?? null,
       processedOn: this.processedOn ?? null,
     };
+  }
+
+  async #setProgress(value: unknown): Promise<void> {
+    const context = this.#context('progress');
+    this.#progress = value;
+    await context.updateProgress(value);
+  }
+
+  #context(method: string): Ctx {
+    const context = contextOf(this);
+    if (!context) throw unsupported(`job.${method} outside the processor of the job`);
+    return context;
   }
 
   async #isIn(state: JobStatus | 'stuck'): Promise<boolean> {

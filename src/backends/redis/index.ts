@@ -3,7 +3,7 @@ import { createBell } from '../../bell.js';
 import { skipCorrupt } from '../../codec.js';
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
-import { decodeHash, readList } from './decode.js';
+import { decodeHash, encodeChange, readList } from './decode.js';
 import { type QueueScript, queueScripts, type RedisClient, rateLimitScript, runScript } from './scripts.js';
 import { redisWakeUp } from './wake-up.js';
 
@@ -89,6 +89,9 @@ export function redisBackend(options: RedisBackendOptions): Backend {
     extend: ({ lease: { job, token }, leaseMs }) =>
       succeeds('extend', job.queue, [job.id, token, Date.now() + leaseMs]),
 
+    update: ({ lease: { job, token }, change }) =>
+      succeeds('update', job.queue, [job.id, token, ...encodeChange(change)]),
+
     complete: ({ lease: { job, token }, result }) =>
       finish({ ref: job, token, opts: job.opts, ending: { state: 'completed', result } }),
 
@@ -124,6 +127,13 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       const limitKey = `${prefix}:limit:${hashTag(key)}`;
       return Number(await runScript({ client, script: rateLimitScript, key: limitKey, values }));
     },
+
+    async setPaused({ queue, paused }) {
+      if (paused) await client.sadd(`${prefix}:paused`, queue);
+      else await client.srem(`${prefix}:paused`, queue);
+    },
+
+    pausedQueues: () => client.smembers(`${prefix}:paused`),
 
     async nextRunAt({ queue }) {
       return Number((await run('nextRunAt', queue, [])) ?? Number.POSITIVE_INFINITY);

@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
+import { trustTaskType } from '../../codec.js';
 import { KiqUnsupportedError } from '../../errors.js';
 import { createScheduler, type ScheduleOptions } from '../../scheduler.js';
-import type { JobOptions as KiqJobOptions } from '../../types.js';
+import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import { toNumber } from './options.js';
-import type { JobId } from './types.js';
+import type { JobId, RepeatOptions } from './types.js';
 import { assertKnownKeys } from './unsupported.js';
+
+const REPEAT_META = 'bull.repeat';
 
 interface Repeat {
   cron?: string | undefined;
@@ -23,6 +26,16 @@ export function toSchedule(args: {
   const timing = toTiming(repeat);
   const key = JSON.stringify([queue, name, String(jobId ?? ''), timing]);
   return { name: `bull:${createHash('sha256').update(key).digest('hex')}`, ...timing };
+}
+
+/** Lets a scheduled job show its repeat in `job.opts`. */
+export function repeatMeta(repeat: RepeatOptions): Record<string, string> {
+  return { [REPEAT_META]: JSON.stringify(repeat) };
+}
+
+export function repeatOf(meta: JobRecord['meta']): RepeatOptions | undefined {
+  const repeat = meta[REPEAT_META];
+  return repeat === undefined ? undefined : trustTaskType<RepeatOptions>(JSON.parse(repeat));
 }
 
 /** The options the scheduler gives to the next slot, even if that slot is too far away to add now. */

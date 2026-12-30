@@ -39,6 +39,7 @@ export default defineConfig({
           typecheck: { enabled: true, include: ['test/*.test-d.ts'] },
           testTimeout: 60_000,
           hookTimeout: 60_000,
+          expect: { poll: { timeout: 10_000 } },
         },
       },
       {

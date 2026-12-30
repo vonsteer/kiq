@@ -6,6 +6,7 @@ import { toError } from '../../run-job.js';
 import type { Ctx } from '../../task.js';
 import type { JobRecord } from '../../types.js';
 import type { Worker as KiqWorker } from '../../worker.js';
+import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { type Job, jobFromRecord } from './job.js';
 import { assertNameAndKiq } from './queue-options.js';
@@ -52,8 +53,11 @@ export interface WorkerEvents<DataType, ReturnType, NameType extends string> {
   completed: [job: Job<DataType, ReturnType, NameType>, result: ReturnType, prev: string];
   failed: [job: Job<DataType, ReturnType, NameType>, error: Error, prev: string];
   stalled: [jobId: string, prev: string];
+  progress: [job: Job<DataType, ReturnType, NameType>, progress: Untyped];
   error: [error: Error];
   ready: [];
+  paused: [];
+  resumed: [];
   closing: [message: string];
   closed: [];
 }
@@ -78,7 +82,19 @@ const SUPPORTED: readonly (keyof WorkerOptions | 'connection')[] = [
 const WorkerBase: RefusingEmitter<WorkerMethod, WorkerStatic> = refusingEmitter({
   methods: WORKER_METHODS,
   statics: WORKER_STATICS,
-  events: ['active', 'completed', 'failed', 'stalled', 'error', 'ready', 'closing', 'closed'],
+  events: [
+    'active',
+    'completed',
+    'failed',
+    'stalled',
+    'progress',
+    'error',
+    'ready',
+    'paused',
+    'resumed',
+    'closing',
+    'closed',
+  ],
 });
 
 /** BullMQ's `Worker` on top of kiq. */
@@ -95,6 +111,7 @@ export class Worker<
   readonly #jobs: WeakMap<JobRecord, Job<DataType, ReturnType, NameType>> = new WeakMap();
   #attempts = 0;
   #running = false;
+  #paused = false;
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #closing: Promise<void> | undefined;
 
@@ -142,6 +159,27 @@ export class Worker<
     return this.#running;
   }
 
+  /** Stops taking jobs, and waits for the running ones unless `doNotWaitActive` is set. */
+  async pause(doNotWaitActive = false): Promise<void> {
+    if (this.#paused) return;
+    this.#paused = true;
+    const idle = this.#worker.pause();
+    if (!doNotWaitActive) await idle;
+    this.#safely(() => this.emit('paused'));
+  }
+
+  async resume(): Promise<void> {
+    if (this.#running && !this.#paused) return;
+    this.#paused = false;
+    this.#worker.resume();
+    if (!this.#running) void this.run();
+    this.#safely(() => this.emit('resumed'));
+  }
+
+  isPaused(): boolean {
+    return this.#paused;
+  }
+
   async waitUntilReady(): Promise<void> {}
 
   /** Waits for running jobs. With `force` it aborts them and gives them back to the queue. */
@@ -160,7 +198,9 @@ export class Worker<
 
   #process(ctx: Ctx): Promise<ReturnType> {
     this.#attempts += 1;
-    return this.#processor(this.#jobOf(ctx.job), `${this.id}:${this.#attempts}`, ctx.signal);
+    const job = this.#jobOf(ctx.job);
+    setContext(job, ctx);
+    return this.#processor(job, `${this.id}:${this.#attempts}`, ctx.signal);
   }
 
   #jobOf(record: JobRecord): Job<DataType, ReturnType, NameType> {
@@ -176,6 +216,9 @@ export class Worker<
     this.#worker.on('completed', (record, result) => this.#onCompleted(record, result));
     this.#worker.on('retrying', (record, error) => this.#onRetrying(record, error));
     this.#worker.on('failed', (record, error) => this.#onFailed(record, error));
+    this.#worker.on('progress', (record, progress) =>
+      this.#safely(() => this.emit('progress', this.#jobOf(record), progress)),
+    );
     this.#worker.on('stalled', ({ id }) => this.#safely(() => this.emit('stalled', id, 'active')));
     this.#worker.on('error', (error) => this.#emitError(error));
   }

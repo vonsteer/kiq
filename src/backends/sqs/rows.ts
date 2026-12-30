@@ -9,20 +9,24 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { readObject, skipCorrupt } from '../../codec.js';
-import type { Backend, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
+import type { Backend, JobChange, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
 import { decodeItem, failedItem, finishedFields, isExpired, jobKey, newItem, shorten } from './item.js';
 import type { Retry } from './mode.js';
+import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
 import { type Change, unlessRejected, updateInput } from './update.js';
+
+type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
 
 /** `missing` can also mean that `add` has not written the row yet. */
 export type RowClaim = Lease | 'missing' | 'outdated';
 
 /** One row per job. The version of a row names the only message that may run the job. */
-export interface Rows extends Pick<Backend, 'get' | 'list' | 'counts' | 'remove' | 'rateLimit'> {
+export interface Rows extends Pick<Backend, RowMethod> {
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
   requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
+  update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   addFailed(args: { job: JobRecord; error: string }): Promise<void>;
@@ -157,6 +161,13 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       return requeued !== undefined;
     },
 
+    async update({ lease, change }) {
+      const set = Object.fromEntries(
+        Object.entries(change).map(([name, value]) => [name, JSON.stringify(value)]),
+      );
+      return (await apply({ key: jobKey(lease.job), expected: { token: lease.token }, set })) !== undefined;
+    },
+
     complete: ({ lease, result }) => finish(lease, { state: 'completed', result: JSON.stringify(result) }),
 
     fail: ({ lease, error }) => finish(lease, { state: 'failed', error }),
@@ -200,5 +211,6 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     },
 
     rateLimit: (limit) => takeRateLimit({ dynamo, table, ...limit }),
+    ...createPauseRow({ dynamo, table }),
   };
 }

@@ -31,6 +31,7 @@ export function failedItem({ job, error }: { job: JobRecord; error: string }): R
     ...jobKey(job),
     ...finishedFields({ opts: job.opts, outcome: { state: 'failed', error } }),
     data: JSON.stringify(job.data),
+    progress: JSON.stringify(job.progress),
     position: nextPosition(job.createdAt),
   };
 }
@@ -53,8 +54,13 @@ export function shorten(error: string): string {
 
 export function decodeItem(raw: unknown): JobRecord {
   const item = readObject(raw, 'item');
-  const result = item['result'] === undefined ? undefined : parseJson(item['result']);
-  return decodeJob({ ...item, data: parseJson(item['data']), result });
+  const read = (name: string): unknown => (item[name] === undefined ? undefined : parseJson(item[name]));
+  return decodeJob({
+    ...item,
+    data: parseJson(item['data']),
+    progress: read('progress'),
+    result: read('result'),
+  });
 }
 
 export function isExpired(raw: unknown): boolean {

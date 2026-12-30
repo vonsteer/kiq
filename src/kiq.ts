@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { KiqUnsupportedError } from './errors.js';
 import { createHandle, type JobHandle } from './handle.js';
 import { type Middleware, sendThrough } from './middleware.js';
+import { createPauses, type Pauses } from './pauses.js';
 import { createPayloads, type Payloads } from './payload.js';
 import { createRegistry, type TaskRegistry } from './registry.js';
 import { createScheduler, type Schedulable, type ScheduleOptions, type Scheduler } from './scheduler.js';
@@ -38,7 +39,14 @@ export interface Kiq {
   task<D = void, R = unknown>(name: string, options: TaskOptions, handler: Handler<D, R>): Task<D, R>;
   task<D = void, R = unknown>(name: string, handler: Handler<D, R>): Task<D, R>;
   /** Sends a job by name, for producers that don't have the task. */
-  add(job: { queue: string; name: string; data: unknown; opts?: JobOptions }): Promise<JobHandle<unknown>>;
+  add(job: {
+    queue: string;
+    name: string;
+    data: unknown;
+    opts?: JobOptions;
+    /** Travels with the job to middleware and `ctx.job.meta`. */
+    meta?: Record<string, string>;
+  }): Promise<JobHandle<unknown>>;
   handle(ref: JobRef): JobHandle<unknown>;
   get(ref: JobRef): Promise<JobRecord | null>;
   /** Lists jobs in one state, oldest first. */
@@ -46,6 +54,10 @@ export interface Kiq {
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
   /** Sets options for a queue. The rate limit is shared by every worker. */
   queue(name: string, options: { rateLimit: RateLimit }): void;
+  /** Stops the workers of every process from taking jobs of a queue, within 5 seconds. Running jobs go on. */
+  pause(args: { queue: string }): Promise<void>;
+  resume(args: { queue: string }): Promise<void>;
+  pausedQueues(): Promise<string[]>;
   /** Runs the task on a schedule, for as long as a worker is running. */
   schedule<D>(task: Schedulable<D>, data: D, options: ScheduleOptions): void;
   /** Stops a schedule in this process and removes its next job. */
@@ -66,18 +78,20 @@ export interface KiqRuntime {
   tasks: TaskRegistry;
   rateLimits: Map<string, RateLimit>;
   scheduler: Scheduler;
+  pauses: Pauses;
 }
 
 /** Creates a queue client on top of a backend. */
 export function createKiq(options: KiqOptions): Kiq {
   const runtime = createRuntime(options);
-  const { backend, payloads, tasks, scheduler, rateLimits } = runtime;
+  const { backend, payloads, tasks, scheduler, rateLimits, pauses } = runtime;
 
   async function send(args: {
     queue: string;
     name: string;
     data: unknown;
     opts: JobOptions;
+    meta?: Record<string, string>;
   }): Promise<JobRef> {
     assertSupported(backend, args.opts);
     const job = newJob(args);
@@ -133,6 +147,9 @@ export function createKiq(options: KiqOptions): Kiq {
     },
     counts: (args) => backend.counts(args),
     queue: (name, { rateLimit }) => void rateLimits.set(name, rateLimit),
+    pause: ({ queue }) => pauses.set({ queue, paused: true }),
+    resume: ({ queue }) => pauses.set({ queue, paused: false }),
+    pausedQueues: () => backend.pausedQueues(),
     schedule: (scheduled, data, when) => scheduler.set(scheduled, data, when),
     unschedule: (name) => scheduler.remove(name),
     worker: (workerOptions) => new Worker(runtime, workerOptions),
@@ -151,6 +168,7 @@ function createRuntime(options: KiqOptions): KiqRuntime {
     idleWait: options.idleWait ?? { minMs: 1_000, maxMs: 5_000 },
     tasks: createRegistry(),
     rateLimits: new Map(),
+    pauses: createPauses({ backend, onError: (error) => logger.error('kiq pause error', error) }),
     scheduler: createScheduler({
       maxDelayMs: backend.capabilities.maxDelayMs,
       onError: (error) => logger.error('kiq scheduler error', error),
@@ -158,12 +176,18 @@ function createRuntime(options: KiqOptions): KiqRuntime {
   };
 }
 
-function newJob(args: { queue: string; name: string; data: unknown; opts: JobOptions }): NewJob {
+function newJob(args: {
+  queue: string;
+  name: string;
+  data: unknown;
+  opts: JobOptions;
+  meta?: Record<string, string>;
+}): NewJob {
   const createdAt = Date.now();
   return {
+    meta: {},
     ...args,
     id: args.opts.jobId ?? randomUUID(),
-    meta: {},
     createdAt,
     runAt: createdAt + Math.max(args.opts.delay ?? 0, 0),
   };

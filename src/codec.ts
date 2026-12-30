@@ -87,6 +87,7 @@ function decodeProgress(fields: Fields): JobProgress {
     stalledCount: readNumber(fields, 'stalledCount'),
   };
   if (!isMissing(fields, 'startedAt')) progress.startedAt = readNumber(fields, 'startedAt');
+  if (!isMissing(fields, 'progress')) progress.progress = fields['progress'];
   return progress;
 }
 

@@ -172,6 +172,7 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       await claimOne({ backend, queue });
       const before = await backend.get(job);
       expect(await backend.extend({ lease, leaseMs: LONG_LEASE })).toBe(false);
+      expect(await backend.update({ lease, change: { data: 1 } })).toBe(false);
       expect(await backend.complete({ lease, result: 1 })).toBe(false);
       expect(await backend.retry({ lease, error: 'x', runAt: 0 })).toBe(false);
       expect(await backend.fail({ lease, error: 'x' })).toBe(false);
@@ -210,6 +211,38 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, stalledCount: 0 } });
       await backend.complete({ lease: third, result: 'ok' });
       expect(await backend.get(job)).toMatchObject({ state: 'completed', result: 'ok', lastError: 'boom' });
+    });
+
+    it('9b. changes the data and the progress of a running job, also for its next runs', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, data: 'old' });
+      await backend.add(job);
+      const first = await claimOne({ backend, queue });
+      expect(first.job).not.toHaveProperty('progress');
+      expect(await backend.update({ lease: first, change: { data: { page: 2 } } })).toBe(true);
+      expect(await backend.update({ lease: first, change: { progress: 0 } })).toBe(true);
+      expect(await backend.update({ lease: first, change: { progress: [1, 'é'] } })).toBe(true);
+      const changed = { data: { page: 2 }, progress: [1, 'é'] };
+      expect(await backend.get(job)).toMatchObject({ state: 'active', ...changed });
+
+      await backend.retry({ lease: first, error: 'x', runAt: Date.now() });
+      expect(await backend.update({ lease: first, change: { progress: 'late' } })).toBe(false);
+      const second = await claimOne({ backend, queue });
+      expect(second.job).toMatchObject(changed);
+      await backend.complete({ lease: second, result: 1 });
+      expect(await backend.get(job)).toMatchObject({ state: 'completed', ...changed });
+    });
+
+    it('9c. forgets the progress when a finished job is added again', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, opts: { keepCompletedMs: 1 } });
+      await backend.add(job);
+      const lease = await claimOne({ backend, queue });
+      await backend.update({ lease, change: { progress: 50 } });
+      await backend.complete({ lease, result: null });
+      await waitUntilMissing(backend, job);
+      await backend.add(job);
+      expect(await backend.get(job)).not.toHaveProperty('progress');
     });
 
     it('10. keeps a finished job for as long as asked, then frees its id', async () => {
@@ -307,6 +340,20 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(wait).toBeLessThanOrEqual(limit.windowMs);
       await sleep(wait + 20);
       expect(await backend.rateLimit(limit)).toBe(0);
+    });
+
+    it('14b. remembers which queues are paused, for every process', async () => {
+      const [first, second] = [await makeQueue(), await makeQueue()];
+      const other = setup.otherProcess ?? backend;
+      const pausedHere = async () =>
+        (await other.pausedQueues()).filter((queue) => [first, second].includes(queue)).sort();
+      expect(await pausedHere()).toEqual([]);
+      for (const queue of [first, second, first]) await backend.setPaused({ queue, paused: true });
+      expect(await pausedHere()).toEqual([first, second].sort());
+      await backend.setPaused({ queue: first, paused: false });
+      expect(await pausedHere()).toEqual([second]);
+      for (const queue of [second, second]) await backend.setPaused({ queue, paused: false });
+      expect(await pausedHere()).toEqual([]);
     });
 
     it('15. gives every job to exactly one of 5 claimers', async () => {
