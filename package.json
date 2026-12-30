@@ -1,6 +1,6 @@
 {
   "name": "@vonsteer/kiq",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Typed job queue for Postgres, Redis, DynamoDB and SQS, with Bull and BullMQ compatible APIs",
   "license": "MIT",
   "author": "Val",
@@ -190,7 +190,6 @@
     "@aws-sdk/client-sqs": "^3.1199.0",
     "@aws-sdk/lib-dynamodb": "^3.1199.0",
     "@biomejs/biome": "^2.6.12",
-    "@changesets/cli": "^3.2.0",
     "@nestjs/bull": "^12.1.0",
     "@nestjs/bullmq": "^12.1.0",
     "@nestjs/common": "^12.8.0",

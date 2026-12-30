@@ -86,4 +86,4 @@ function settleLease(lease: Lease, outcome: Outcome): Promise<boolean> {
 
 ### Commits
 
-Gitmoji followed by an imperative title, with the unicode emoji and not the `:shortcode:`. Examples: `🎉 Scaffold kiq`, `✨ Add Postgres backend`, `🐛 Release leases on close`, `✅ Add stalled job scenario`, `♻️ Split worker loop`, `📝 Write BullMQ migration guide`, `👷 Run differential tests in CI`, `🔧 Add ministack to compose`. Versions are handled by changesets, so the emoji doesn't drive releases.
+Gitmoji followed by an imperative title, with the unicode emoji and not the `:shortcode:`. Examples: `🎉 Scaffold kiq`, `✨ Add Postgres backend`, `🐛 Release leases on close`, `✅ Add stalled job scenario`, `♻️ Split worker loop`, `📝 Write BullMQ migration guide`, `👷 Run differential tests in CI`, `🔧 Add ministack to compose`. Release notes are made from PR titles, so write them for users.

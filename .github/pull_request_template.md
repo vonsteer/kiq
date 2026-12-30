@@ -2,4 +2,4 @@
 
 ## Testing
 
-<!-- If users will notice the change, run `npx changeset`. -->
+<!-- If users must change their code, say what to change. -->
