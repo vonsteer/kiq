@@ -54,7 +54,7 @@ describe('new Queue', () => {
     ['metrics', { metrics: {} }],
     ['limiter.groupKey', { limiter: { max: 1, duration: 1, groupKey: 'x' } }],
     ['limiter.bounceBack', { limiter: { max: 1, duration: 1, bounceBack: true } }],
-    ['settings.backoffStrategies', { settings: { backoffStrategies: {} } }],
+    ['settings.typo', { settings: { typo: 1 } }],
     ['lifo', { defaultJobOptions: { lifo: true } }],
     ['repeat.limit', { defaultJobOptions: { repeat: { every: 1, limit: 1 } } }],
   ])('refuses %s', (option, options) => {
@@ -149,7 +149,8 @@ describe('add', () => {
     ['typo', { typo: 1 }],
     ['removeOnComplete.limit', { removeOnComplete: { age: 1, limit: 1 } }],
     ['removeOnFail.limit', { removeOnFail: { limit: 1 } }],
-    ['backoff.type jitter', { backoff: { type: 'jitter' } }],
+    ['backoff.type undefined', { backoff: { delay: 5 } }],
+    ['backoff.jitter', { backoff: { type: 'bank', jitter: 1 } }],
     ['backoff.options', { backoff: { type: 'fixed', options: {} } }],
     ['priority 2097152 (outside 1 to 2097151)', { priority: 2_097_152 }],
     ['repeat.limit', { repeat: { every: 1_000, limit: 3 } }],
@@ -1055,4 +1056,28 @@ it('does not start a repeat whose first job could not be stored', async () => {
 it('refuses a repeat without cron and every', async () => {
   const { queue } = createQueue();
   await expect(Reflect.apply(queue.add, queue, [{}, { repeat: {} }])).rejects.toThrow();
+});
+
+it('asks the backoffStrategies, also for a built-in name', async () => {
+  const seen: unknown[] = [];
+  const bank = async (...args: unknown[]) => {
+    seen.push(args);
+    return 1_000;
+  };
+  const { queue } = createQueue({ settings: { backoffStrategies: { bank, fixed: () => -1 } } });
+  queue.process('*', boom);
+  const backoff = { type: 'bank', delay: 5, options: { slow: true } };
+  const custom = await queue.add({}, { attempts: 2, backoff });
+  const replaced = await queue.add({}, { attempts: 2, backoff: 100 });
+  const unknown = await queue.add({}, { attempts: 2, backoff: { type: 'toString' } });
+  await advance(500);
+  expect(custom.opts.backoff).toEqual(backoff);
+  expect((await queue.getJob(custom.id))?.opts.backoff).toEqual(backoff);
+  expect(await queue.getJob(replaced.id)).toMatchObject({ attemptsMade: 1, failedReason: 'boom' });
+  expect(await queue.getJob(unknown.id)).toMatchObject({
+    failedReason: 'boom (not retried: this worker has no function for the backoff toString)',
+  });
+  await advance(2_000);
+  expect(seen).toEqual([[1, new Error('boom'), { slow: true }]]);
+  await queue.close();
 });

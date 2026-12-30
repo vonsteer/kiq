@@ -153,7 +153,8 @@ describe('Queue.add', () => {
     ['timestamp', { timestamp: 1 }],
     ['failParentOnFailure', { failParentOnFailure: true }],
     ['typo', { typo: 1 }],
-    ['the backoff type custom', { backoff: { type: 'custom' } }],
+    ['the backoff type undefined', { backoff: { delay: 5 } }],
+    ['backoff.options', { backoff: { type: 'bank', options: {} } }],
     ['removeOnFail.limit', { removeOnFail: { age: 1, limit: 1 } }],
   ])('refuses %s', async (option, opts) => {
     await expect(queue.add('a', 1, opts)).rejects.toEqual(unsupported(option));
@@ -526,6 +527,38 @@ describe('Worker', () => {
     expect(seen.size).toBe(1);
   });
 
+  it('asks the backoffStrategy about custom types only', async () => {
+    const seen: unknown[] = [];
+    const backoffStrategy = async (attemptsMade: number, type: string, error: Error, job: Job) => {
+      seen.push([attemptsMade, type, error.message, job.data]);
+      return attemptsMade === 1 ? 1_000 : -1;
+    };
+    const fail = async () => {
+      throw new Error('boom');
+    };
+    const worker = startWorker(fail, { settings: { backoffStrategy } });
+    const delays: number[] = [];
+    worker.on('failed', (job) => delays.push(job.delay));
+    const backoff = { type: 'bank', delay: 5 };
+    const custom = await queue.add('a', 'custom', { attempts: 5, backoff });
+    expect(custom.opts.backoff).toEqual(backoff);
+    await advance(400);
+    const waiting = await queue.getJob(custom.id);
+    expect(waiting?.opts.backoff).toEqual(backoff);
+    expect(waiting?.delay).toBeGreaterThan(0);
+    expect(waiting?.delay).toBeLessThanOrEqual(600);
+    await advance(2_000);
+    expect(delays).toEqual([1_000, 0]);
+    expect(seen).toEqual([
+      [1, 'bank', 'boom', 'custom'],
+      [2, 'bank', 'boom', 'custom'],
+    ]);
+    expect(await queue.getJob(custom.id)).toMatchObject({ attemptsMade: 2, failedReason: 'boom' });
+    await queue.add('a', 'fixed', { attempts: 2, backoff: 100 });
+    await advance(1_000);
+    expect(seen).toHaveLength(2);
+  });
+
   it('emits failed on every attempt, with attemptsMade as in BullMQ', async () => {
     const seen: unknown[] = [];
     const worker = startWorker(async (job) => {
@@ -737,7 +770,7 @@ describe('Worker', () => {
 
   it.each<[string, Record<string, unknown>]>([
     ['useWorkerThreads', { useWorkerThreads: true }],
-    ['settings', { settings: { backoffStrategy: () => 1 } }],
+    ['settings.typo', { settings: { typo: 1 } }],
     ['telemetry', { telemetry: {} }],
     ['metrics', { metrics: {} }],
     ['removeOnComplete', { removeOnComplete: { count: 1 } }],

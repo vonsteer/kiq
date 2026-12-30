@@ -188,6 +188,7 @@ function currentDelay(record: JobRecord): number {
   if (record.state !== 'delayed') return 0;
   const attempt = finishedAttempts(record);
   const { delay = 0, backoff } = record.opts;
+  if (attempt > 0 && backoff?.type === 'custom') return Math.max(record.runAt - Date.now(), 0);
   return attempt === 0 ? delay : backoffDelay({ attempt, backoff });
 }
 

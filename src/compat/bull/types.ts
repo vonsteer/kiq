@@ -19,9 +19,21 @@ export interface JobCounts {
 }
 
 export interface BackoffOptions {
+  /** `fixed`, `exponential`, or the name of one of the `backoffStrategies`. */
   type: string;
   delay?: number | undefined;
+  /** Passed to the strategy. Only for a custom `type`. */
+  options?: Untyped;
 }
+
+/** Returns the milliseconds to wait before the next attempt, or -1 to fail the job now. */
+export type BackoffStrategy = (
+  attemptsMade: number,
+  error: Error,
+  options?: Untyped,
+) => number | Promise<number>;
+
+export type BackoffStrategies = Record<string, BackoffStrategy>;
 
 export interface CronRepeatOptions {
   cron: string;
@@ -57,10 +69,11 @@ export interface RateLimiter {
   duration: number;
 }
 
-/** Only `lockDuration` and `maxStalledCount` have an effect. */
+/** Only `lockDuration`, `maxStalledCount` and `backoffStrategies` have an effect. */
 export interface AdvancedSettings {
   lockDuration?: number | undefined;
   maxStalledCount?: number | undefined;
+  backoffStrategies?: BackoffStrategies | undefined;
   lockRenewTime?: number | undefined;
   stalledInterval?: number | undefined;
   guardInterval?: number | undefined;

@@ -1,11 +1,24 @@
 export type JobState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
 
-export interface Backoff {
+export interface BuiltInBackoff {
   type: 'fixed' | 'exponential';
   delay: number;
   /** Between 0 and 1: the largest share of the delay to take off at random. */
   jitter?: number;
 }
+
+/** A backoff that the worker's `backoffDelay` function works out. */
+export interface CustomBackoff {
+  type: 'custom';
+  /** Tells the function which rule to use. */
+  name: string;
+  delay?: number;
+  /** Anything else the function needs. Has to survive JSON. */
+  options?: unknown;
+  jitter?: never;
+}
+
+export type Backoff = BuiltInBackoff | CustomBackoff;
 
 /** Options for one job. Times are in milliseconds, and a lower priority runs first. */
 export interface JobOptions {

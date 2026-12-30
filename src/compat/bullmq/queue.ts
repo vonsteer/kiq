@@ -1,5 +1,6 @@
 import type { JobHandle } from '../../handle.js';
 import { addAll } from '../add-all.js';
+import { fromKiqBackoff } from '../custom-backoff.js';
 import { runAllNow } from '../run-all.js';
 import type { Untyped } from '../untyped.js';
 import { Job, removeJob } from './job.js';
@@ -139,7 +140,7 @@ export class Queue<
       data: data === undefined ? {} : data,
       opts: toKiqOptions(opts),
     });
-    const backoff = opts.backoff === undefined ? {} : { backoff: toKiqBackoff(opts.backoff) };
+    const backoff = opts.backoff === undefined ? {} : { backoff: fromKiqBackoff(toKiqBackoff(opts.backoff)) };
     const added = new Job<DataType, ReturnType, NameType>(this, {
       id,
       name,
