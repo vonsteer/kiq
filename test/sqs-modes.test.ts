@@ -568,6 +568,17 @@ describe('errors and delays', () => {
     expect(await setup.messagesIn(delaysUrl)).toBe(1);
   });
 
+  it('moves a delayed job that comes in when nobody waits anymore', async () => {
+    const queue = await makeQueue();
+    const { delaysUrl } = (await setUpAws()).options;
+    const backend = openLight({ delaysUrl });
+    const watcher = backend.watch({ queue });
+    await watcher.wait({ max: 1, ms: 20_000, signal: AbortSignal.timeout(200) });
+    await backend.add(newJob({ queue, opts: { delay: 50 } }));
+    await expect.poll(() => jobsIn(queue)).toBe(1);
+    await watcher.close();
+  });
+
   it('stops waiting at once when it is aborted, and closes with a receive open', async () => {
     const watcher = open().watch({ queue: await makeQueue() });
     const startedAt = Date.now();
