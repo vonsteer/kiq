@@ -108,9 +108,11 @@ it('listens again after it lost the connection, and lets the pool end after clos
   const second = postgresBackend({ pool: own, schema }).watch({ queue });
   expect(await watcher.wait({ max: 1, ms: 5_000, signal: never })).toBe(true);
   const [pid] = await listenersNamed(name);
+  const lost = watcher.wait({ max: 1, ms: 5_000, signal: never });
   await pool.query('SELECT pg_terminate_backend($1)', [pid]);
-  await expect.poll(() => listenersNamed(name)).toEqual([]);
+  expect(await lost).toBe(true);
   expect(await watcher.wait({ max: 1, ms: 5_000, signal: never })).toBe(true);
+  expect(await listenersNamed(name)).not.toEqual([pid]);
   const woken = watcher.wait({ max: 1, ms: 5_000, signal: never });
   await backend.add(newJob({ queue }));
   expect(await woken).toBe(true);
