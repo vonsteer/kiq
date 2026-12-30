@@ -137,7 +137,7 @@ kiq never creates queues or tables, and doesn't need the permission to. Create t
 | Maximum message size  | 1 MiB                             | 1 MiB         |
 | Message retention     | 14 days                           | 14 days       |
 | Deduplication scope   | Message group                     | Doesn't apply |
-| FIFO throughput limit | Per message group ID              | Doesn't apply |
+| FIFO throughput limit | Per queue                         | Doesn't apply |
 | Dead-letter queue     | None                              | None          |
 | Visibility timeout    | Any, kiq sets it on each receive  | Any           |
 | Receive wait time     | Any, kiq sets it on each receive  | Any           |
@@ -155,7 +155,7 @@ resource "aws_sqs_queue" "jobs" {
   name                      = "${each.key}.fifo"
   fifo_queue                = true
   deduplication_scope       = "messageGroup"
-  fifo_throughput_limit     = "perMessageGroupId"
+  fifo_throughput_limit     = "perQueue"
   max_message_size          = 1048576
   message_retention_seconds = 1209600
 }
@@ -260,7 +260,7 @@ await dynamo.send(
 
 #### Good to know
 
-- The queues from `jobsUrl` are FIFO queues, with high throughput on. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
+- The queues from `jobsUrl` are FIFO queues. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
 - `delaysUrl` is one standard queue for the delayed jobs and retries of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
 - Don't add a dead-letter queue. kiq fails a job after its last attempt, and a redrive policy would take the message away before that.
 - SQS keeps a message for 14 days at most, so a job that no worker takes for that long is lost. Long delays are safe while a worker is running, because the message is sent again every 15 minutes.
@@ -272,6 +272,7 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 
 - One process keeps one receive open per SQS queue, which is about 260,000 requests a month per queue and process when it is idle.
 - `worker.close()` waits for that open receive, up to 10 seconds, while running jobs finish. Without the wait, SQS would hand the next jobs to the closed worker and hide them until the lease ends.
+- Keep the FIFO throughput limit on `perQueue`. SQS then takes 300 requests of each kind a second, with up to 10 jobs in a request. With `perMessageGroupId` it takes more, but after a burst of 10,000 jobs we saw SQS deliver the next jobs seconds late, some after more than a minute. If your queues use it, change the setting. The queue keeps its jobs.
 - The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 queues.
 - `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.
 - With `tracking`, each process that runs workers reads one row every 5 seconds to see which queues are paused. That is about 520,000 small reads a month.

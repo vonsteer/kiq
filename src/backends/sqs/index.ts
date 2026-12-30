@@ -30,7 +30,7 @@ export interface SqsBackendOptions {
 export const jobsQueueAttributes: Record<string, string> = {
   FifoQueue: 'true',
   DeduplicationScope: 'messageGroup',
-  FifoThroughputLimit: 'perMessageGroupId',
+  FifoThroughputLimit: 'perQueue',
   MessageRetentionPeriod: '1209600',
   MaximumMessageSize: '1048576',
 };
