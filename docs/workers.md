@@ -24,7 +24,7 @@ worker.on('failed', (job, error) => {}); // the last attempt failed
 worker.on('error', (error) => {}); // the backend can't be reached, for example
 ```
 
-There are also `active`, `stalled` and `progress`. A worker only emits events for its own jobs.
+There are also `active`, `stalled` and `progress`. A worker only emits events for its own jobs. To hear about the jobs of every process, use [`kiq.events()`](events.md).
 
 ## Shut down
 

@@ -11,7 +11,7 @@ export interface RedisClient {
 export interface RedisSubscriber {
   options: { enableOfflineQueue?: boolean | undefined };
   on(event: 'error', listener: (error: Error) => void): unknown;
-  on(event: 'message', listener: (channel: string) => void): unknown;
+  on(event: 'message', listener: (channel: string, message: string) => void): unknown;
   subscribe(channel: string): Promise<unknown>;
   disconnect(): void;
 }

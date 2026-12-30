@@ -529,7 +529,48 @@ describe('attemptsMade and events', () => {
     await queue.close();
   });
 
-  it.each(['global:completed', 'global:failed', 'drained', 'cleaned', 'removed', 'duplicated'])(
+  it('hears global events from other processes', async () => {
+    const backend = memoryBackend();
+    const { queue } = createQueue({ kiq: testKiq({ backend, events: true }) });
+    const other = createQueue({ kiq: testKiq({ backend, events: true }) }).queue;
+    const heard: unknown[] = [];
+    queue.on('global:active', (...args) => heard.push(['active', ...args]));
+    queue.on('global:progress', (...args) => heard.push(['progress', ...args]));
+    queue.on('global:completed', (...args) => heard.push(['completed', ...args]));
+    queue.on('global:failed', (...args) => heard.push(['failed', ...args]));
+    queue.on('global:stalled', (...args) => heard.push(['stalled', ...args]));
+    queue.on('error', ({ message }) => heard.push(['error', message]));
+    await queue.isReady();
+    void other.process(async (job) => {
+      if (job.id === 'b') throw new Error('boom');
+      await job.progress(50);
+    });
+    await other.add({}, { jobId: 'a' });
+    await other.add({}, { jobId: 'b', attempts: 2 });
+    await advance(100);
+    const stalled = JSON.stringify({ type: 'stalled', id: 'c', queue: 'mail', name: 'x' });
+    await backend.events?.publish({ queue: 'mail', message: stalled });
+    await backend.events?.publish({ queue: 'mail', message: 'nope' });
+    await other.close();
+    await queue.close();
+    expect(heard).toEqual([
+      ['active', 'a', 'waiting'],
+      ['progress', 'a'],
+      ['completed', 'a', undefined, 'active'],
+      ['active', 'b', 'waiting'],
+      ['active', 'b', 'waiting'],
+      ['failed', 'b', 'boom', 'active'],
+      ['stalled', 'c'],
+      ['error', 'stored JSON does not parse'],
+    ]);
+  });
+
+  it('needs a kiq with events for global events', () => {
+    const { queue } = createQueue();
+    expect(() => queue.on('global:completed', () => {})).toThrow('need createKiq({ events: true })');
+  });
+
+  it.each(['global:waiting', 'global:drained', 'drained', 'cleaned', 'removed', 'duplicated'])(
     'refuses listeners for %s',
     (event) => {
       const { queue } = createQueue();

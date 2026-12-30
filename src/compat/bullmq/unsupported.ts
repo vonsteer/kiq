@@ -76,13 +76,6 @@ function defineRefusals(target: object, names: readonly string[]): void {
   }
 }
 
-/** Not in kiq: its constructor throws. Listen to the events of a `Worker`. */
-export class QueueEvents {
-  constructor(..._args: unknown[]) {
-    throw unsupported('QueueEvents');
-  }
-}
-
 /** Not in kiq: its constructor throws. */
 export class FlowProducer {
   constructor(..._args: unknown[]) {

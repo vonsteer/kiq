@@ -7,8 +7,10 @@ Move one queue at a time, with both libraries running side by side.
 kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Search your code for them before you start:
 
 ```sh
-rg -n "QueueEvents|FlowProducer|\.log\(|lifo|keepLastIfActive|DeduplicationJobId|DeduplicationKey" src
+rg -n "QueueEvents|waitUntilFinished|FlowProducer|\.log\(|lifo|keepLastIfActive|DeduplicationJobId|DeduplicationKey" src
 ```
+
+`QueueEvents` works if you pass `events: true` to `createKiq`, but [without the result of the job](compatibility.md#against-both). In place of `job.waitUntilFinished()`, use `kiq.handle({ queue, id }).result()`.
 
 Files as processors don't work either. Pass a function. [Compatibility](compatibility.md) lists every feature.
 

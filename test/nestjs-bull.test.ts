@@ -7,6 +7,7 @@ import {
   BullModule,
   getQueueToken,
   InjectQueue,
+  OnGlobalQueueCompleted,
   OnQueueCompleted,
   OnQueueError,
   OnQueueFailed,
@@ -89,6 +90,14 @@ class DefaultProcessor {
   unused(): void {}
 }
 
+@Processor()
+class GlobalListener {
+  @OnGlobalQueueCompleted({ name: 'wanted' })
+  completed(job: Job): void {
+    seen.push(`${job.name} completed somewhere`);
+  }
+}
+
 class Sender {
   readonly queue: Queue;
 
@@ -161,6 +170,19 @@ it('listens to events of the default queue, and reports a processor that cannot 
   await queue.add('other', {});
   await queue.add('wanted', {});
   await vi.waitFor(() => expect(seen).toEqual(['Cannot set Float as concurrency', 'wanted waits']));
+  await app.close();
+});
+
+it('listens to global events', async () => {
+  seen.length = 0;
+  const kiq = testKiq({ events: true });
+  const app = await start([BullModule.forRoot({ kiq }), BullModule.registerQueue({})], [GlobalListener]);
+  await app.init();
+  const queue = app.get<Queue>(getQueueToken());
+  void queue.process('*', async () => {});
+  await queue.add('other', {});
+  await queue.add('wanted', {});
+  await vi.waitFor(() => expect(seen).toEqual(['wanted completed somewhere']));
   await app.close();
 });
 

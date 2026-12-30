@@ -113,6 +113,12 @@ export interface QueueEvents<T> {
   failed: [job: Job<T>, error: Error, previous: 'active'];
   stalled: [job: Job<T>];
   progress: [job: Job<T>, progress: Untyped];
+  'global:active': [jobId: string, previous: 'waiting'];
+  /** kiq doesn't send the result to other processes, so it is `undefined`. */
+  'global:completed': [jobId: string, result: undefined, previous: 'active'];
+  'global:failed': [jobId: string, error: string, previous: 'active'];
+  'global:stalled': [jobId: string];
+  'global:progress': [jobId: string];
   waiting: [jobId: string, previous: null];
   error: [error: Error];
   paused: [];

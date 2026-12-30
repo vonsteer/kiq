@@ -13,6 +13,7 @@ import {
   memoryKey,
   toRecord,
 } from './memory-entry.js';
+import { createMemoryEvents } from './memory-events.js';
 
 export interface MemoryBackendOptions {
   now?: () => number;
@@ -94,6 +95,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
       deduplication: true,
+      events: true,
     },
 
     async add(job) {
@@ -223,6 +225,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
     },
 
     watch: bell.watch,
+    events: createMemoryEvents(),
 
     async close() {},
   };

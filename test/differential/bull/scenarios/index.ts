@@ -8,6 +8,7 @@ import { fifo } from './fifo.js';
 import { finalFailure } from './final-failure.js';
 import { fixedBackoff } from './fixed-backoff.js';
 import { forcedClose } from './forced-close.js';
+import { globalEvents } from './global-events.js';
 import { gracefulClose } from './graceful-close.js';
 import { mixedStates } from './mixed-states.js';
 import { pause } from './pause.js';
@@ -34,6 +35,7 @@ export const scenarios: Scenario[] = [
   exponentialBackoff,
   customBackoff,
   finalFailure,
+  globalEvents,
   progress,
   pause,
   updateAndDiscard,

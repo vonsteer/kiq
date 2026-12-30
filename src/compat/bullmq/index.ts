@@ -11,13 +11,14 @@ export type {
 } from './job-options.js';
 export type { JobState, JobType } from './job-state.js';
 export { Queue } from './queue.js';
+export { QueueEvents, type QueueEventsMap, type QueueEventsOptions } from './queue-events.js';
 export type { QueueOptions } from './queue-options.js';
 export type {
   JobSchedulerTemplate,
   JobSchedulerTemplateOptions,
   RepeatOptions,
 } from './scheduler-options.js';
-export { FlowProducer, QueueEvents } from './unsupported.js';
+export { FlowProducer } from './unsupported.js';
 export {
   type Processor,
   type RateLimiterOptions,

@@ -88,6 +88,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
     await Promise.race([drained, sleep(timeoutMs, finished.signal)]);
     this.#shutdown.abort();
     await drained;
+    await this.#runtime.events.settled();
     if (!this.#watching) return;
     await Promise.all([this.#runtime.scheduler.stop(), this.#watching.stop()]);
   }
@@ -116,7 +117,10 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #process(lease: Lease): Promise<void> {
-    if (lease.stalled) this.emit('stalled', await this.#withPayload(lease.job));
+    if (lease.stalled) {
+      this.#runtime.events.publish('stalled', lease.job);
+      this.emit('stalled', await this.#withPayload(lease.job));
+    }
     const task = this.#findTask(lease.job);
     if (!task) return this.#fail(lease, new Error(`no task named ${lease.job.name}`));
     if (this.#hasStalledOut(lease.job)) return this.#fail(lease, new Error(this.#stalledMessage()));
@@ -124,7 +128,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #run(lease: Lease, task: RegisteredTask): Promise<void> {
-    const { backend, payloads, middleware, log } = this.#runtime;
+    const { backend, payloads, middleware, log, events } = this.#runtime;
     let { job } = lease;
     const outcome = await runJob({
       lease,
@@ -139,9 +143,13 @@ export class Worker extends EventEmitter<WorkerEvents> {
       shutdown: this.#shutdown.signal,
       onActive: (loaded) => {
         job = loaded;
+        events.publish('active', job);
         this.emit('active', job);
       },
-      onProgress: (progress) => this.emit('progress', job, progress),
+      onProgress: (progress) => {
+        events.publish('progress', job);
+        this.emit('progress', job, progress);
+      },
       onError: (error) => this.#report(error),
     });
     await this.#settle({ lease, job, outcome });
@@ -168,7 +176,9 @@ export class Worker extends EventEmitter<WorkerEvents> {
     { stored, result }: { stored: unknown; result: unknown },
     job: JobRecord,
   ): Promise<void> {
-    if (await this.#runtime.backend.complete({ lease, result: stored })) this.emit('completed', job, result);
+    if (!(await this.#runtime.backend.complete({ lease, result: stored }))) return;
+    this.#runtime.events.publish('completed', job);
+    this.emit('completed', job, result);
   }
 
   async #retry(
@@ -176,8 +186,9 @@ export class Worker extends EventEmitter<WorkerEvents> {
     { error, runAt }: { error: Error; runAt: number },
     job: JobRecord,
   ): Promise<void> {
-    const held = await this.#runtime.backend.retry({ lease, error: error.message, runAt });
-    if (held) this.emit('retrying', job, error);
+    if (!(await this.#runtime.backend.retry({ lease, error: error.message, runAt }))) return;
+    this.#runtime.events.publish('retrying', job, error);
+    this.emit('retrying', job, error);
   }
 
   async #release(lease: Lease): Promise<void> {
@@ -186,6 +197,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
 
   async #fail(lease: Lease, error: Error, job?: JobRecord): Promise<void> {
     if (!(await this.#runtime.backend.fail({ lease, error: error.message }))) return;
+    this.#runtime.events.publish('failed', lease.job, error);
     this.emit('failed', job ?? (await this.#withPayload(lease.job)), error);
   }
 

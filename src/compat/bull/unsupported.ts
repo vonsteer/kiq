@@ -44,6 +44,14 @@ const EVENTS: readonly unknown[] = [
   'removed',
 ];
 
+const GLOBAL_EVENTS: readonly unknown[] = [
+  'global:active',
+  'global:completed',
+  'global:failed',
+  'global:progress',
+  'global:stalled',
+];
+
 type Unsupported<Name extends string> = Record<Name, (...args: unknown[]) => never>;
 
 export type UnsupportedQueueMethods = Unsupported<(typeof QUEUE_METHODS)[number]>;
@@ -62,9 +70,8 @@ export function addUnsupportedJobMethods(prototype: object): void {
 }
 
 export function assertSupportedEvent(event: string | symbol): void {
-  if (EVENTS.includes(event) || String(event).startsWith('global:')) {
-    throw unsupported(`on('${String(event)}')`);
-  }
+  const isUnknown = String(event).startsWith('global:') && !GLOBAL_EVENTS.includes(event);
+  if (isUnknown || EVENTS.includes(event)) throw unsupported(`on('${String(event)}')`);
 }
 
 /** An `undefined` option counts as not given. */

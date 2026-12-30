@@ -28,7 +28,7 @@ Features marked "No" without a link to an issue aren't planned. If you need one,
 | Stalled job recovery                            | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/stalled.ts)                                                                                                                    |                                                          |
 | Graceful shutdown                               | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/graceful-close.ts), [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/forced-close.ts)       |                                                          |
 | Worker events                                   | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/mixed-states.ts)                                                                                                               | `active`, `completed`, `failed`, `stalled`               |
-| Global events, `QueueEvents`                    | Yes              | Yes                 | No                |                                                                                                                                                                                                                    | [Planned](https://github.com/vonsteer/kiq/issues/15)     |
+| Global events, `QueueEvents`                    | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bull/scenarios/global-events.ts), [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/queue-events.ts)          | Need [`events: true`](events.md). Not on SQS             |
 | Wait for a result                               | `job.finished()` | `waitUntilFinished` | `handle.result()` | [test](https://github.com/vonsteer/kiq/blob/main/test/kiq.test.ts)                                                                                                                                                 | Polls. `job.finished()` works in `@vonsteer/kiq/bull`    |
 | `getJob`, `getJobs`, `getJobCounts`             | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/mixed-states.ts)                                                                                                               |                                                          |
 | Remove a waiting job                            | Yes              | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/remove-waiting.ts)                                                                                                             |                                                          |
@@ -58,6 +58,7 @@ These differences don't throw, so read them before you migrate.
 - A paused queue stops within 5 seconds in other processes, and at once in the process that pauses it. Its jobs stay `waiting`, so counts have no `paused` jobs.
 - Schedules live in your code and aren't saved in the storage. Every process that adds one has to remove it: `removeRepeatable`, `removeRepeatableByKey` and `removeJobScheduler` only reach the process that calls them, and `getRepeatableJobs` only lists what this process added. When you delete a schedule from your code, at most one job that was already queued still runs.
 - `job.retry()` and `queue.retryJobs()` give a job all its `attempts` again. Bull and BullMQ give it one more. Their `count` option has no effect.
+- `global:` events and `QueueEvents` have no result and no progress value. There are only `active`, `completed`, `failed`, `stalled` and `progress`, and other events throw. With `@nestjs/bull` you can use `@OnGlobalQueueCompleted()` and the decorators of the other four.
 
 ### Against Bull
 
@@ -68,6 +69,7 @@ These differences don't throw, so read them before you migrate.
 - An `every` scheduler first runs at the next multiple of `every`. BullMQ runs the first job at once.
 - `job.delay` of a job that waits for a custom backoff is the time left. BullMQ shows the whole wait.
 - A failed job that you retry holds its deduplication id again, if no other job took it. In BullMQ the id stays free.
+- `QueueEvents` doesn't replay old events, so `lastEventId` throws, and listeners get no event id. `@QueueEventsListener()` of `@nestjs/bullmq` doesn't exist, so create a `QueueEvents` yourself.
 
 ### On some backends
 

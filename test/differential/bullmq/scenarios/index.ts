@@ -14,6 +14,7 @@ import { mixedStates } from './mixed-states.js';
 import { pause } from './pause.js';
 import { priority } from './priority.js';
 import { progress } from './progress.js';
+import { queueEvents } from './queue-events.js';
 import { rateLimit } from './rate-limit.js';
 import { removeByCount } from './remove-by-count.js';
 import { removeOnComplete } from './remove-on-complete.js';
@@ -35,6 +36,7 @@ export const scenarios: Scenario[] = [
   exponentialBackoff,
   customBackoff,
   finalFailure,
+  queueEvents,
   progress,
   pause,
   unrecoverable,

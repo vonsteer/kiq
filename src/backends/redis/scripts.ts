@@ -8,6 +8,7 @@ import finish from './finish.lua';
 import get from './get.lua';
 import list from './list.lua';
 import nextRunAt from './next-run-at.lua';
+import publish from './publish.lua';
 import rateLimit from './rate-limit.lua';
 import release from './release.lua';
 import remove from './remove.lua';
@@ -25,6 +26,7 @@ export type QueueScript =
   | 'get'
   | 'list'
   | 'nextRunAt'
+  | 'publish'
   | 'release'
   | 'remove'
   | 'retry'
@@ -55,6 +57,7 @@ export const queueScripts: Record<QueueScript, Script> = {
   get: queueScript(get),
   list: queueScript(list),
   nextRunAt: queueScript(nextRunAt),
+  publish: queueScript(publish),
   release: queueScript(release),
   remove: queueScript(remove),
   retry: queueScript(retry),
