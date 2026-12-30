@@ -8,7 +8,9 @@ import {
   getQueueToken,
   InjectQueue,
   OnQueueCompleted,
+  OnQueueError,
   OnQueueFailed,
+  OnQueueWaiting,
   Process,
   Processor,
 } from '@vonsteer/kiq/nestjs/bull';
@@ -65,6 +67,26 @@ class ScopedProcessor {
 class ScopedListener {
   @OnQueueFailed()
   failed(): void {}
+}
+
+@Processor()
+class DefaultProcessor {
+  @OnQueueWaiting({ name: 'wanted' })
+  waiting(job: Job): void {
+    seen.push(`${job.name} waits`);
+  }
+
+  @OnQueueError()
+  error(error: Error): void {
+    seen.push(error.message);
+  }
+
+  @Process({ concurrency: 1.5 })
+  async run(): Promise<void> {
+    this.unused();
+  }
+
+  unused(): void {}
 }
 
 class Sender {
@@ -126,4 +148,34 @@ it('refuses Redis options and missing options', async () => {
   const redis = Object.assign({ kiq: testKiq() }, { redis: { host: 'localhost' } });
   await expect(start([BullModule.forRoot(redis), MailModule])).rejects.toThrow('redis');
   await expect(start([MailModule])).rejects.toThrow('kiq');
+});
+
+it('listens to events of the default queue, and reports a processor that cannot start once', async () => {
+  seen.length = 0;
+  const app = await start(
+    [BullModule.forRoot({ kiq: testKiq() }), BullModule.registerQueue({})],
+    [DefaultProcessor],
+  );
+  await app.init();
+  const queue = app.get<Queue>(getQueueToken());
+  await queue.add('other', {});
+  await queue.add('wanted', {});
+  await vi.waitFor(() => expect(seen).toEqual(['Cannot set Float as concurrency', 'wanted waits']));
+  await app.close();
+});
+
+it('uses the shared options that belong to the configKey', async () => {
+  const [plain, first, second] = [testKiq(), testKiq(), testKiq()];
+  const app = await start([
+    BullModule.forRoot({ kiq: plain }),
+    BullModule.forRoot('first', { kiq: first }),
+    BullModule.forRootAsync('second', { useFactory: () => ({ kiq: second }) }),
+    BullModule.registerQueue({ name: 'a' }, { name: 'b', configKey: 'first' }),
+    BullModule.registerQueue({ name: 'c', configKey: 'second' }),
+  ]);
+  for (const [name, kiq] of Object.entries({ a: plain, b: first, c: second })) {
+    await app.get<Queue>(getQueueToken(name)).add({});
+    expect(await kiq.counts({ queue: name })).toMatchObject({ waiting: 1 });
+  }
+  await app.close();
 });
