@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>kiq queues</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%237c3aed'/%3E%3Cpath d='M38 26v76M38 78l33-30M53 65l21 37' fill='none' stroke='%23fff' stroke-width='15' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <style></style>
+  </head>
+  <body>
+    <header>
+      <h1>kiq queues</h1>
+      <p id="updated"></p>
+    </header>
+    <p id="problem" class="error" role="status"></p>
+    <p id="message" role="status"></p>
+    <main>
+      <section aria-labelledby="queues-title">
+        <h2 tabindex="-1" id="queues-title">Queues</h2>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Queue</th>
+                <th scope="col" class="number">Waiting</th>
+                <th scope="col" class="number">Delayed</th>
+                <th scope="col" class="number">Active</th>
+                <th scope="col" class="number">Completed</th>
+                <th scope="col" class="number">Failed</th>
+                <th scope="col">Status</th>
+                <th scope="col" class="action">Action</th>
+              </tr>
+            </thead>
+            <tbody id="queues"></tbody>
+          </table>
+        </div>
+      </section>
+      <section id="jobs-section" aria-labelledby="jobs-title" hidden>
+        <h2 tabindex="-1" id="jobs-title">Jobs</h2>
+        <nav id="states" aria-label="Job states"></nav>
+        <p id="jobs-note"></p>
+        <div class="scroll" id="jobs-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Job</th>
+                <th scope="col">Name</th>
+                <th scope="col" class="number">Attempts</th>
+                <th scope="col">Created</th>
+                <th scope="col" id="time-title"></th>
+                <th scope="col">Error</th>
+                <th scope="col" class="action">Action</th>
+              </tr>
+            </thead>
+            <tbody id="jobs"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+    <dialog id="job" aria-labelledby="job-title">
+      <h2 tabindex="-1" id="job-title">Job</h2>
+      <dl id="job-fields"></dl>
+      <div class="buttons">
+        <span id="job-actions"></span>
+        <button type="button" id="close">Close</button>
+      </div>
+    </dialog>
+    <script type="module"></script>
+  </body>
+</html>

@@ -73,6 +73,7 @@ nav:
       - Workers: workers.md
       - Schedules: schedules.md
       - Backends: backends.md
+      - Dashboard: dashboard.md
       - Testing: testing.md
   - From Bull and BullMQ:
       - Migrating from Bull: migrating-from-bull.md

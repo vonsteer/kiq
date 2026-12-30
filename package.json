@@ -92,6 +92,16 @@
         "default": "./dist/payloads/s3.cjs"
       }
     },
+    "./dashboard": {
+      "import": {
+        "types": "./dist/dashboard/index.d.ts",
+        "default": "./dist/dashboard/index.js"
+      },
+      "require": {
+        "types": "./dist/dashboard/index.d.cts",
+        "default": "./dist/dashboard/index.cjs"
+      }
+    },
     "./bull": {
       "import": {
         "types": "./dist/compat/bull/index.d.ts",

@@ -25,6 +25,7 @@
       "@vonsteer/kiq/redis": ["./src/backends/redis/index.ts"],
       "@vonsteer/kiq/sqs": ["./src/backends/sqs/index.ts"],
       "@vonsteer/kiq/s3": ["./src/payloads/s3.ts"],
+      "@vonsteer/kiq/dashboard": ["./src/dashboard/index.ts"],
       "@vonsteer/kiq/bull": ["./src/compat/bull/index.ts"],
       "@vonsteer/kiq/bullmq": ["./src/compat/bullmq/index.ts"],
       "@vonsteer/kiq/nestjs/bull": ["./src/compat/nestjs/bull.ts"],

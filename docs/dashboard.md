@@ -1,0 +1,95 @@
+# Dashboard
+
+A web page that shows your queues and their jobs. You can also let it pause queues, and retry, run or cancel jobs. It is part of `@vonsteer/kiq`, so there is nothing else to install.
+
+![The dashboard with four queues, and the failed jobs of one of them](images/dashboard.png)
+
+`createDashboard` returns a request listener for Express, NestJS or `node:http`. The page updates every 5 seconds.
+
+## Express
+
+```ts
+import { createDashboard } from '@vonsteer/kiq/dashboard';
+import type { Request } from 'express';
+
+app.use(
+  '/admin/queues',
+  createDashboard({
+    kiq,
+    queues: ['emails', 'reports'],
+    authorize: (req: Request) => req.session.user?.role === 'admin',
+    allowActions: true,
+  }),
+);
+```
+
+Add your session middleware before the dashboard, so `authorize` can read the session.
+
+## NestJS
+
+This example has no sessions. The browser asks for a user name and a password, and the password comes from an environment variable. It uses the default Express adapter of NestJS.
+
+```ts
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { NestFactory } from '@nestjs/core';
+import { createDashboard } from '@vonsteer/kiq/dashboard';
+
+const password = process.env.DASHBOARD_PASSWORD;
+if (!password) throw new Error('Set DASHBOARD_PASSWORD');
+
+const digest = (text: string) => createHash('sha256').update(text).digest();
+const expected = digest(`Basic ${Buffer.from(`admin:${password}`).toString('base64')}`);
+
+const dashboard = createDashboard({
+  kiq,
+  queues: ['emails', 'reports'],
+  authorize: ({ headers }) => timingSafeEqual(digest(headers.authorization ?? ''), expected),
+});
+
+const app = await NestFactory.create(AppModule);
+app.use('/admin/queues', (_req: IncomingMessage, res: ServerResponse, next: () => void) => {
+  res.setHeader('WWW-Authenticate', 'Basic realm="queues"');
+  next();
+});
+app.use('/admin/queues', dashboard);
+await app.listen(3000);
+```
+
+Use a long random password, keep it out of Git, and serve the page over HTTPS only.
+
+## `node:http`
+
+Without a router, set `basePath` to the path of the dashboard:
+
+```ts
+import { createServer } from 'node:http';
+
+createServer(createDashboard({ kiq, queues, authorize, basePath: '/admin/queues' })).listen(3000);
+```
+
+## Options
+
+| Option         | Default   | What it does                                                             |
+| -------------- | --------- | ------------------------------------------------------------------------ |
+| `kiq`          | Required  | The `Kiq` to read from                                                   |
+| `queues`       | Required  | The queues to show. Requests for other queues are refused                |
+| `authorize`    | Required  | Gets every request and returns whether to allow it. Can return a promise |
+| `allowActions` | `false`   | Lets users pause and resume queues, and retry, run now and cancel jobs   |
+| `showData`     | `false`   | Shows the payload, progress, result and meta of a job                    |
+| `basePath`     | None      | The public path of the dashboard, for servers without a router           |
+| `logger`       | `console` | Gets the errors. The browser only sees that something went wrong         |
+
+## Security
+
+- `authorize` runs before everything else. If it returns anything but `true`, or throws, the answer is 401.
+- Everyone that `authorize` lets in can use the actions. To give some people a page without actions, mount a second dashboard on another path.
+- Payloads often hold personal data, so the server leaves them out unless you set `showData`.
+- Error messages, job names and job ids are always shown. Don't put personal data or credentials in them.
+- Actions only work from the page itself, so another website can't start them. If your proxy changes the `Host` header, use HTTPS, or the actions are refused.
+
+## Limits
+
+- The page shows the 100 oldest jobs in each state.
+- SQS queues [without tracking](backends.md#choose-what-to-track) show "Not tracked", because kiq can't count their jobs.
+- If your jobs use [big payloads](big-payloads.md), the `kiq` of the dashboard needs the same `payloadStore`.

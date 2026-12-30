@@ -106,6 +106,7 @@ await pool.end();
 | [Rate limits](docs/workers.md#rate-limits)                       | `kiq.queue('api', { rateLimit: { max: 4, durationMs: 15_000 } })` |
 | [Time limits](docs/retries.md#time-limits)                       | `{ timeoutMs: 30_000 }`                                           |
 | [Pause a queue](docs/workers.md#pause)                           | `await kiq.pause({ queue: 'api' })`                               |
+| [Dashboard](docs/dashboard.md)                                   | `app.use('/queues', createDashboard({ kiq, queues, authorize }))` |
 | [Graceful shutdown](docs/workers.md#shut-down)                   | `await worker.close()`                                            |
 | [Payloads over the limit, in S3](docs/big-payloads.md)           | `s3Payloads({ client, bucket })`                                  |
 | [OpenTelemetry tracing](docs/tracing.md)                         | `createKiq({ backend, middleware: [tracing] })`                   |
