@@ -163,7 +163,7 @@ If you only use Redis and need flows or a dashboard, use BullMQ. If you only use
 
 - [Tracing](docs/tracing.md) with OpenTelemetry
 - [Example](examples/webhook-delivery): a NestJS webhook sender
-- [Changelog](CHANGELOG.md)
+- [Release notes](https://github.com/vonsteer/kiq/releases)
 
 ## Contributing
 

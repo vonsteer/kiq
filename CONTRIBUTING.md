@@ -37,7 +37,11 @@ Docker runs Postgres, Redis and an AWS emulator, so you don't need an AWS accoun
 1. Fork the repo and create a branch.
 2. Add a test that fails without your change.
 3. Run `npm run check` and `npm test`.
-4. If users will notice the change, run `npx changeset` and describe it in one or two sentences.
+4. Give the pull request a title that users will understand, because it goes into the release notes.
 5. Start the commit title with an emoji from [gitmoji](https://gitmoji.dev), for example `🐛 Release leases on close`.
 
 The [code standards](AGENTS.md#code-standards) explain the style we follow. By contributing, you agree that your work is released under the [MIT license](LICENSE).
+
+## Release
+
+Maintainers publish a GitHub release with a new tag, such as `v0.2.0`, and let GitHub generate the notes. After CI passes and a maintainer approves the `npm` environment, the workflow publishes that version to npm. The version in `package.json` stays at `0.0.0`.

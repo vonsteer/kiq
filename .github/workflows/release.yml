@@ -26,8 +26,8 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm ci
-      - run: npm run build
-      - run: test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
+      - run: npm version "$RELEASE_TAG" --no-git-tag-version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+      - run: npm run build
       - run: npm publish --provenance --access public
