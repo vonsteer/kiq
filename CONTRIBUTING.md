@@ -1,0 +1,43 @@
+# Contributing
+
+Bug reports, fixes, docs and ideas are all welcome.
+
+## Report a bug
+
+[Open an issue](https://github.com/vonsteer/kiq/issues/new) with the kiq version, the backend you use, what you expected and what happened. A small example that shows the bug helps the most.
+
+## Suggest a feature
+
+Open an issue before you write the code, so we can agree on the design first. Small fixes can go straight to a pull request.
+
+## Set up
+
+You need Node 22.12 or newer and Docker.
+
+```sh
+git clone https://github.com/vonsteer/kiq.git
+cd kiq
+npm ci
+docker compose --profile cluster up -d --wait
+npm test
+```
+
+Docker runs Postgres, Redis and an AWS emulator, so you don't need an AWS account.
+
+| Command                                | What it does                                    |
+| -------------------------------------- | ----------------------------------------------- |
+| `npx vitest run --project unit <name>` | Runs one test file                              |
+| `npm test`                             | Runs all tests, fails below 100% coverage       |
+| `npm run test:diff`                    | Runs the same scenarios on Bull, BullMQ and kiq |
+| `npm run check`                        | Checks types and lint                           |
+| `npm run format`                       | Fixes the formatting                            |
+
+## Open a pull request
+
+1. Fork the repo and create a branch.
+2. Add a test that fails without your change.
+3. Run `npm run check` and `npm test`.
+4. If users will notice the change, run `npx changeset` and describe it in one or two sentences.
+5. Start the commit title with an emoji from [gitmoji](https://gitmoji.dev), for example `🐛 Release leases on close`.
+
+The [code standards](AGENTS.md#code-standards) explain the style we follow. By contributing, you agree that your work is released under the [MIT license](LICENSE).

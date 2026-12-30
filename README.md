@@ -167,7 +167,7 @@ If you only use Redis and need flows or a dashboard, use BullMQ. If you only use
 
 ## Contributing
 
-[AGENTS.md](AGENTS.md) has the commands and the code standards. For a bigger change, open an issue first.
+Bug reports, fixes and ideas are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to set up the project, run the tests and open a pull request.
 
 ## License
 
