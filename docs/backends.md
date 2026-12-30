@@ -270,10 +270,12 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 
 ### Costs and limits
 
-- One process keeps one receive open per SQS queue, which is about 260,000 requests a month per queue and process when it is idle.
-- `worker.close()` waits for that open receive, up to 10 seconds, while running jobs finish. Without the wait, SQS would hand the next jobs to the closed worker and hide them until the lease ends.
-- Keep the FIFO throughput limit on `perQueue`. SQS then takes 300 requests of each kind a second, with up to 10 jobs in a request. With `perMessageGroupId` it takes more, but after a burst of 10,000 jobs we saw SQS deliver the next jobs seconds late, some after more than a minute. If your queues use it, change the setting. The queue keeps its jobs.
-- The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 queues.
+- One process keeps one receive open per quiet SQS queue, which is about 260,000 requests a month per queue and process. On a busy queue it opens up to 5, if the worker has room for the jobs.
+- `worker.close()` waits for the open receives, up to 10 seconds, while running jobs finish. Without the wait, SQS would hand the next jobs to the closed worker and hide them until the lease ends.
+- Keep the FIFO throughput limit on `perQueue`. SQS then takes 300 requests of each kind a second, with up to 10 jobs in a request. That was about 3,000 jobs a second in our tests, for all workers of the queue together. With `perMessageGroupId` it takes more, but after a burst of 10,000 jobs we saw SQS deliver the next jobs seconds late, some after more than a minute. If your queues use it, change the setting. The queue keeps its jobs.
+- A queue with `tracking` runs about 500 jobs a second at most, and more workers don't help. Its rows share one DynamoDB partition key, which takes 1,000 writes a second, and each job needs two after it is added. Split a busier queue in several, or don't track it.
+- When SQS throttles, kiq sends messages again for about 6 seconds before the call fails.
+- The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 quiet queues or 8 busy ones.
 - `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.
 - With `tracking`, each process that runs workers reads one row every 5 seconds to see which queues are paused. That is about 520,000 small reads a month.
 - Jobs that are sent at the same time share a request. `addBulk` of the Bull and BullMQ layers does this, and `Promise.all` over `kiq.add` does too. If one of them can't be sent, the others still are.

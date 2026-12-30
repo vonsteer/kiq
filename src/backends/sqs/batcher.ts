@@ -1,7 +1,10 @@
 import type { BatchResultErrorEntry } from '@aws-sdk/client-sqs';
+import { sleep } from '../../timers.js';
 
 const MAX_ENTRIES = 10;
 const MAX_BYTES = 1_000_000;
+const MAX_RETRIES = 6;
+const RETRY_MS = 100;
 
 interface Pending<Entry> {
   entry: Entry;
@@ -10,7 +13,10 @@ interface Pending<Entry> {
   reject(error: unknown): void;
 }
 
-/** Puts calls that come within `lingerMs` of each other in one request, because SQS bills per request. */
+/**
+ * Puts calls that come within `lingerMs` of each other in one request, because SQS bills per request.
+ * Sends the entries again that SQS throttled, because the SDK only does that for a whole request.
+ */
 export function createBatcher<Entry extends object>(args: {
   lingerMs: number;
   send(entries: (Entry & { Id: string })[]): Promise<{ Failed?: BatchResultErrorEntry[] | undefined }>;
@@ -26,17 +32,28 @@ export function createBatcher<Entry extends object>(args: {
     void deliver(batch);
   }
 
-  async function deliver(batch: Pending<Entry>[]): Promise<void> {
+  /** The errors, by the position of the entry. */
+  async function trySend(batch: Pending<Entry>[]): Promise<Map<number, unknown>> {
     try {
       const entries = batch.map(({ entry }, index) => ({ ...entry, Id: String(index) }));
       const { Failed = [] } = await args.send(entries);
-      for (const { Id, Code, Message } of Failed) {
-        batch[Number(Id)]?.reject(new Error(`SQS refused a message: ${Code} ${Message}`));
-      }
-      for (const { resolve } of batch) resolve();
+      return new Map(Failed.map((failed) => [Number(failed.Id), toError(failed)]));
     } catch (error) {
-      for (const { reject } of batch) reject(error);
+      return new Map(batch.map((_, index) => [index, error]));
     }
+  }
+
+  async function deliver(batch: Pending<Entry>[], tries = 0): Promise<void> {
+    const errors = await trySend(batch);
+    const again = batch.filter((_, index) => tries < MAX_RETRIES && isThrottled(errors.get(index)));
+    for (const [index, waiting] of batch.entries()) {
+      if (again.includes(waiting)) continue;
+      if (errors.has(index)) waiting.reject(errors.get(index));
+      else waiting.resolve();
+    }
+    if (again.length === 0) return;
+    await sleep(RETRY_MS * 2 ** tries * (0.5 + Math.random() / 2));
+    await deliver(again, tries + 1);
   }
 
   return (entry, bytes = 0) =>
@@ -47,4 +64,12 @@ export function createBatcher<Entry extends object>(args: {
       if (pending.length === MAX_ENTRIES) flush();
       else timer ??= setTimeout(flush, args.lingerMs);
     });
+}
+
+function toError({ Code, Message }: BatchResultErrorEntry): Error {
+  return Object.assign(new Error(`SQS refused a message: ${Code} ${Message}`), { name: String(Code) });
+}
+
+function isThrottled(error: unknown): boolean {
+  return error instanceof Error && error.name === 'RequestThrottled';
 }
