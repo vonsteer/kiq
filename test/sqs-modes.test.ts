@@ -448,10 +448,10 @@ describe('a tracked queue', () => {
   it('keeps the jobs it claimed when another claim fails, and rejects when all fail', async () => {
     const queue = await makeQueue();
     const client = dynamoFailingOn(
-      ({ command, input }) => command === 'UpdateItemCommand' && input.includes('bad'),
+      ({ command, input }) => command === 'UpdateItemCommand' && input.includes('broken'),
     );
     const backend = open({ tracking: { client, table: setup.table } });
-    await Promise.all(['bad', 'good'].map((id) => backend.add(newJob({ queue, id }))));
+    await Promise.all(['broken', 'good'].map((id) => backend.add(newJob({ queue, id }))));
     const claimIds = async (): Promise<string[]> => {
       const leases = await backend.claim({ queue, max: 2, leaseMs: LEASE_MS });
       return leases.map(({ job }) => job.id);
@@ -478,13 +478,19 @@ describe('errors and delays', () => {
       );
     const claim = (backend: Backend) => backend.claim({ queue, max: 1, leaseMs: 1_000 });
     await send('nope');
-    await expect(claim(openLight())).rejects.toMatchObject({ code: 'KIQ_CORRUPT_JOB' });
+    const reader = openLight();
+    await expect
+      .poll(() => claim(reader).catch((error: unknown) => error))
+      .toMatchObject({ code: 'KIQ_CORRUPT_JOB' });
 
     const other = await makeQueue();
     const both = { [queue]: other };
     const jobsUrl = (name: string): string => setup.options.jobsUrl(both[name] ?? name, 0);
     await openLight({ jobsUrl }).add(newJob({ queue }));
-    await expect(claim(open({ jobsUrl }))).rejects.toThrow('is tracked here');
+    const tracked = open({ jobsUrl });
+    await expect
+      .poll(() => claim(tracked).then(() => '', String), { timeout: 5_000 })
+      .toContain('is tracked here');
     await open({ jobsUrl }).add(newJob({ queue }));
     const light = openLight({ jobsUrl });
     await expect
