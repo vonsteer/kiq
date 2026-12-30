@@ -17,7 +17,7 @@ export function locate(args: { req: IncomingMessage; basePath: string | undefine
   const publicPath = 'originalUrl' in req ? pathOf(String(req.originalUrl)) : path;
   const target = { path, publicPath, search: url.slice(path.length) };
   if (basePath === undefined) return target;
-  const name = basePath.replace(/^\/+|\/+$/g, '');
+  const name = basePath.split('/').filter(Boolean).join('/');
   const base = name && `/${name}`;
   if (publicPath !== base && !publicPath.startsWith(`${base}/`)) return undefined;
   return { ...target, path: publicPath.slice(base.length) };
