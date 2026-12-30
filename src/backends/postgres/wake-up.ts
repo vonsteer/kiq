@@ -37,6 +37,7 @@ export function postgresWakeUp(args: { pool: Pool; schema: string; transactions:
       disconnect();
       throw error;
     }
+    client.on('error', () => bell.ringAll());
     bell.ringAll();
     return disconnect;
   }
