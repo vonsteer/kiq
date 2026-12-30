@@ -1,6 +1,6 @@
 # Backends
 
-|                                   | Postgres                 | Redis                 | SQS with DynamoDB                       | SQS alone        |
+|                                   | Postgres                 | Redis or Valkey       | SQS with DynamoDB                       | SQS alone        |
 | --------------------------------- | ------------------------ | --------------------- | --------------------------------------- | ---------------- |
 | Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together | 350,000 bytes    |
 | Priorities                        | Yes                      | Yes                   | By level                                | By level         |
@@ -33,11 +33,22 @@ Each statement runs once. A new version of kiq only adds statements at the end o
 
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 
-## Redis
+## Redis and Valkey
 
 ```ts
 redisBackend({ client: new Redis(url), prefix: 'kiq' });
 ```
+
+For [Valkey](https://valkey.io), use its own client, `iovalkey`:
+
+```ts
+import { valkeyBackend } from '@vonsteer/kiq/valkey';
+import { Redis } from 'iovalkey';
+
+valkeyBackend({ client: new Redis(url), prefix: 'kiq' });
+```
+
+Both backends are the same code and store the same keys, so you can point `ioredis` at Valkey, or move from one to the other. `@valkey/valkey-glide` has another API and doesn't work.
 
 All keys of a queue share one hash tag, so a queue stays on one cluster slot. Set `maxmemory-policy noeviction`, or Redis can drop jobs. Without persistence (AOF), a Redis restart loses jobs.
 

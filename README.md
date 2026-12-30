@@ -6,7 +6,7 @@
 [![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
 [![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-A typed job queue for Node.js that runs on Postgres, Redis or SQS.
+A typed job queue for Node.js that runs on Postgres, Redis, Valkey or SQS.
 
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
@@ -17,7 +17,7 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 ```
 
 - `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
-- You pass in your own `pg`, `ioredis` or AWS client, so kiq never reads credentials.
+- You pass in your own `pg`, `ioredis`, `iovalkey` or AWS client, so kiq never reads credentials.
 - If you use Bull or BullMQ, you can [change the imports](#replace-bull-or-bullmq) and keep your processors. This works for the NestJS modules too.
 - It has retries with backoff, delays, priorities, cron schedules, rate limits, time limits and graceful shutdown.
 
@@ -65,6 +65,7 @@ await pool.end();
 | ----------------------------- | --------------------------------------------------------------------- | ----------------------------- |
 | Postgres                      | `postgresBackend({ pool })` from `@vonsteer/kiq/postgres`             | At once, through `NOTIFY`     |
 | Redis, single or cluster      | `redisBackend({ client })` from `@vonsteer/kiq/redis`                 | At once, through pub/sub      |
+| Valkey, single or cluster     | `valkeyBackend({ client })` from `@vonsteer/kiq/valkey`               | At once, through pub/sub      |
 | SQS, with or without DynamoDB | `sqsBackend({ client, jobsUrl, delaysUrl })` from `@vonsteer/kiq/sqs` | At once, through long polling |
 | Memory, for tests             | `memoryBackend()` from `@vonsteer/kiq`                                | At once                       |
 
@@ -172,13 +173,13 @@ CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't h
 
 ## Compared with others
 
-|                                    | kiq                       | BullMQ          | pg-boss                |
-| ---------------------------------- | ------------------------- | --------------- | ---------------------- |
-| Storage                            | Postgres, Redis, SQS      | Redis           | Postgres               |
-| Payload types                      | Inferred from the handler | Written by hand | Written by hand        |
-| New jobs reach an idle worker      | At once                   | At once         | By polling or `NOTIFY` |
-| Send inside a database transaction | No                        | No              | Yes                    |
-| Flows, dashboard                   | No                        | Yes             | Yes                    |
+|                                    | kiq                          | BullMQ          | pg-boss                |
+| ---------------------------------- | ---------------------------- | --------------- | ---------------------- |
+| Storage                            | Postgres, Redis, Valkey, SQS | Redis           | Postgres               |
+| Payload types                      | Inferred from the handler    | Written by hand | Written by hand        |
+| New jobs reach an idle worker      | At once                      | At once         | By polling or `NOTIFY` |
+| Send inside a database transaction | No                           | No              | Yes                    |
+| Flows, dashboard                   | No                           | Yes             | Yes                    |
 
 If you only use Redis and need flows or a dashboard, use BullMQ. If you only use Postgres and send jobs inside transactions, use pg-boss.
 

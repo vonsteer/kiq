@@ -1,7 +1,7 @@
 {
   "name": "@vonsteer/kiq",
   "version": "0.0.0",
-  "description": "Typed job queue for Postgres, Redis and SQS, with Bull and BullMQ compatible APIs",
+  "description": "Typed job queue for Postgres, Redis, Valkey and SQS, with Bull and BullMQ compatible APIs",
   "license": "MIT",
   "author": "Val",
   "type": "module",
@@ -18,6 +18,7 @@
     "sqs",
     "postgres",
     "redis",
+    "valkey",
     "nestjs"
   ],
   "engines": {
@@ -59,6 +60,16 @@
       "require": {
         "types": "./dist/backends/redis/index.d.cts",
         "default": "./dist/backends/redis/index.cjs"
+      }
+    },
+    "./valkey": {
+      "import": {
+        "types": "./dist/backends/valkey.d.ts",
+        "default": "./dist/backends/valkey.js"
+      },
+      "require": {
+        "types": "./dist/backends/valkey.d.cts",
+        "default": "./dist/backends/valkey.cjs"
       }
     },
     "./sqs": {
@@ -141,6 +152,7 @@
     "@nestjs/common": "^10.0.0 || ^11.0.0 || ^12.0.0",
     "@nestjs/core": "^10.0.0 || ^11.0.0 || ^12.0.0",
     "ioredis": "^5.0.0 || ^6.0.0",
+    "iovalkey": "^0.4.0",
     "pg": "^8.0.0"
   },
   "peerDependenciesMeta": {
@@ -163,6 +175,9 @@
       "optional": true
     },
     "ioredis": {
+      "optional": true
+    },
+    "iovalkey": {
       "optional": true
     },
     "pg": {
@@ -190,6 +205,7 @@
     "bull": "^4.16.5",
     "bullmq": "^6.9.8",
     "ioredis": "^6.2.0",
+    "iovalkey": "^0.4.0",
     "pg": "^8.23.1",
     "publint": "^0.3.25",
     "reflect-metadata": "^0.2.2",

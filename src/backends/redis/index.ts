@@ -3,8 +3,9 @@ import { createBell } from '../../bell.js';
 import { skipCorrupt } from '../../codec.js';
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
+import type { RedisClient } from './client.js';
 import { decodeHash, encodeChange, readList } from './decode.js';
-import { type QueueScript, queueScripts, type RedisClient, rateLimitScript, runScript } from './scripts.js';
+import { type QueueScript, queueScripts, rateLimitScript, runScript } from './scripts.js';
 import { redisWakeUp } from './wake-up.js';
 
 export interface RedisBackendOptions {

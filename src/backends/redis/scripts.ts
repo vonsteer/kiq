@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { Cluster, Redis } from 'ioredis';
 import add from './add.lua';
 import claim from './claim.lua';
+import type { RedisClient } from './client.js';
 import counts from './counts.lua';
 import extend from './extend.lua';
 import finish from './finish.lua';
@@ -14,8 +14,6 @@ import remove from './remove.lua';
 import retry from './retry.lua';
 import shared from './shared.lua';
 import update from './update.lua';
-
-export type RedisClient = Redis | Cluster;
 
 export type QueueScript =
   | 'add'

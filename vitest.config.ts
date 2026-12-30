@@ -7,6 +7,7 @@ const alias = [
   { find: /^@vonsteer\/kiq$/, replacement: src('index.ts') },
   { find: /^@vonsteer\/kiq\/postgres$/, replacement: src('backends/postgres/index.ts') },
   { find: /^@vonsteer\/kiq\/redis$/, replacement: src('backends/redis/index.ts') },
+  { find: /^@vonsteer\/kiq\/valkey$/, replacement: src('backends/valkey.ts') },
   { find: /^@vonsteer\/kiq\/sqs$/, replacement: src('backends/sqs/index.ts') },
   { find: /^@vonsteer\/kiq\/s3$/, replacement: src('payloads/s3.ts') },
   { find: /^@vonsteer\/kiq\/bull$/, replacement: src('compat/bull/index.ts') },
