@@ -57,6 +57,24 @@ it('retries with exponential backoff and fails after the last attempt', async ()
   await worker.close();
 });
 
+it('takes up to the jitter off each delay', async () => {
+  const kiq = testKiq();
+  const startedAt: number[] = [];
+  const backoff = { type: 'fixed', delay: 1_000, jitter: 0.4 } as const;
+  const task = kiq.task('t', { attempts: 3, backoff }, () => {
+    startedAt.push(Date.now());
+    throw new Error('boom');
+  });
+  vi.spyOn(Math, 'random').mockReturnValueOnce(0.5).mockReturnValueOnce(1);
+  await task.kiq();
+  const worker = kiq.worker({ concurrency: 1 });
+  await worker.start();
+  await advance(3_000);
+  const [first = 0, second = 0, third = 0] = startedAt;
+  expect([second - first, third - second]).toEqual([800, 600]);
+  await worker.close();
+});
+
 it('waits the same time between attempts with fixed backoff', async () => {
   const kiq = testKiq();
   const startedAt: number[] = [];

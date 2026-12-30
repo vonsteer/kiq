@@ -3,6 +3,8 @@ export type JobState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed'
 export interface Backoff {
   type: 'fixed' | 'exponential';
   delay: number;
+  /** Between 0 and 1: the largest share of the delay to take off at random. */
+  jitter?: number;
 }
 
 /** Options for one job. Times are in milliseconds, and a lower priority runs first. */

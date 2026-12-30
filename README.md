@@ -82,6 +82,21 @@ await handle.cancel();
 
 A second send with the same `jobId` does nothing for as long as the job is kept: 1 day after it completes and 7 days after it fails, unless you set `keepCompletedMs` or `keepFailedMs`.
 
+### Send inside a transaction
+
+On Postgres, a job can commit together with your own data:
+
+```ts
+const backend = postgresBackend({ pool });
+
+await client.query('BEGIN');
+await client.query('INSERT INTO orders (id) VALUES ($1)', [id]);
+await backend.inTransaction(client, () => billOrder.kiq({ id }));
+await client.query('COMMIT');
+```
+
+If the transaction rolls back, the job never existed. [Backends](docs/backends.md#transactions) says what else runs in it.
+
 ### Schedules
 
 ```ts
@@ -188,10 +203,10 @@ CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't h
 | Storage                            | Postgres, Redis, Valkey, SQS | Redis           | Postgres               |
 | Payload types                      | Inferred from the handler    | Written by hand | Written by hand        |
 | New jobs reach an idle worker      | At once                      | At once         | By polling or `NOTIFY` |
-| Send inside a database transaction | No                           | No              | Yes                    |
+| Send inside a database transaction | On Postgres                  | No              | Yes                    |
 | Flows, dashboard                   | No                           | Yes             | Yes                    |
 
-If you only use Redis and need flows or a dashboard, use BullMQ. If you only use Postgres and send jobs inside transactions, use pg-boss.
+If you need flows or a dashboard, use BullMQ on Redis or pg-boss on Postgres.
 
 ## More docs
 

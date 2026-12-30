@@ -6,6 +6,8 @@ import { assertSupportedKeys, unsupported } from './unsupported.js';
 export interface BackoffOptions {
   type: 'fixed' | 'exponential';
   delay?: number;
+  /** Between 0 and 1: the largest share of the delay to take off at random. */
+  jitter?: number;
 }
 
 export type { KeepJobs };
@@ -62,10 +64,12 @@ export function fromKiqOptions(opts: JobOptions): JobsOptions {
 
 export function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   if (typeof backoff === 'number') return { type: 'fixed', delay: backoff };
-  assertSupportedKeys({ given: backoff, supported: ['type', 'delay'], path: 'backoff.' });
-  const { type, delay = 0 } = backoff;
+  assertSupportedKeys({ given: backoff, supported: ['type', 'delay', 'jitter'], path: 'backoff.' });
+  const { type, delay = 0, jitter } = backoff;
   if (type !== 'fixed' && type !== 'exponential') throw unsupported(`the backoff type ${String(type)}`);
-  return { type, delay };
+  if (jitter === undefined) return { type, delay };
+  if (!(jitter >= 0 && jitter <= 1)) throw new Error('Jitter should be between 0 and 1');
+  return { type, delay, jitter };
 }
 
 function toCheckedKeepMs(name: string, keep: boolean | number | KeepJobs | undefined): number | undefined {

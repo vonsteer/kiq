@@ -1,4 +1,4 @@
-import type { BackoffDelay } from './backoff.js';
+import { type BackoffDelay, withJitter } from './backoff.js';
 import { KiqPayloadTooLargeError, KiqTimeoutError, UnrecoverableError } from './errors.js';
 import { createJobChanges } from './job-changes.js';
 import { type Middleware, runThrough } from './middleware.js';
@@ -106,7 +106,8 @@ function outcomeOf(args: RunJobArgs & { thrown: unknown; isDiscarded: boolean })
   const error = toError(thrown);
   const { attempts = 1, backoff } = lease.job.opts;
   if (isDiscarded || isFinal(error) || attempt >= attempts) return { kind: 'failed', error };
-  return { kind: 'retry', error, runAt: Date.now() + backoffDelay({ attempt, backoff }) };
+  const delay = backoffDelay({ attempt, backoff });
+  return { kind: 'retry', error, runAt: Date.now() + withJitter({ delay, jitter: backoff?.jitter }) };
 }
 
 function isFinal(error: Error): boolean {

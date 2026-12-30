@@ -23,6 +23,7 @@ import removeSql from './remove.sql';
 import resumeSql from './resume.sql';
 import retrySql from './retry.sql';
 import runNowSql from './run-now.sql';
+import { type Queryable, trackTransactions } from './transaction.js';
 import updateSql from './update.sql';
 import { postgresWakeUp } from './wake-up.js';
 
@@ -31,6 +32,14 @@ export interface PostgresBackendOptions {
   schema?: string;
   /** Whether a new job wakes idle workers. This holds one connection of the pool. `true` if left out. */
   wakeUp?: boolean;
+}
+
+export interface PostgresBackend extends Backend {
+  /**
+   * Adds, cancels and reads the jobs of `fn` through the client of your open transaction, so new jobs
+   * exist only if it commits. You begin and commit it yourself.
+   */
+  inTransaction<T>(client: Queryable, fn: () => Promise<T>): Promise<T>;
 }
 
 interface HeldJob {
@@ -53,36 +62,41 @@ export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
 }
 
 /** Keeps jobs in Postgres. Run `migrations()` first. */
-export function postgresBackend(options: PostgresBackendOptions): Backend {
+export function postgresBackend(options: PostgresBackendOptions): PostgresBackend {
   const { pool, schema = DEFAULT_SCHEMA } = options;
   const inSchema = schemaWriter(schema);
-  const wakeUp = options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema });
+  const transactions = trackTransactions();
+  const wakeUp = options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema, transactions });
 
-  function statement(sql: string): (values: unknown[]) => Promise<{ rows: unknown[]; changed: boolean }> {
+  function statement(
+    sql: string,
+    clientOf: () => Queryable = () => pool,
+  ): (values: unknown[]) => Promise<{ rows: unknown[]; changed: boolean }> {
     const text = inSchema(sql);
     return async (values) => {
-      const { rows, rowCount } = await pool.query(text, values);
+      const { rows, rowCount } = await clientOf().query(text, values);
       return { rows, changed: rowCount === 1 };
     };
   }
 
+  const inTransaction = (): Queryable => transactions.current() ?? pool;
   const run = {
-    add: statement(addSql),
+    add: statement(addSql, inTransaction),
     claim: statement(claimSql),
     counts: statement(countsSql),
     extend: statement(extendSql),
     finish: statement(finishSql),
-    get: statement(getSql),
+    get: statement(getSql, inTransaction),
     list: statement(listSql),
     nextRunAt: statement(nextRunAtSql),
     pause: statement(pauseSql),
     pausedQueues: statement(pausedQueuesSql),
     rateLimit: statement(rateLimitSql),
     release: statement(releaseSql),
-    remove: statement(removeSql),
+    remove: statement(removeSql, inTransaction),
     resume: statement(resumeSql),
     retry: statement(retrySql),
-    runNow: statement(runNowSql),
+    runNow: statement(runNowSql, inTransaction),
     update: statement(updateSql),
   };
 
@@ -232,6 +246,7 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
     },
 
     watch: wakeUp.watch,
+    inTransaction: transactions.run,
 
     async close() {},
   };

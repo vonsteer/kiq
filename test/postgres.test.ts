@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrations, postgresBackend } from '../src/backends/postgres/index.js';
 import { createKiq } from '../src/kiq.js';
 import { claimJobs, newJob, runConformance } from './conformance.js';
@@ -179,6 +180,62 @@ it('keeps the listener while another worker still waits', async () => {
   await second.close();
   await expect.poll(() => listenersNamed(name)).toEqual([]);
   await own.end();
+});
+
+describe('inTransaction', () => {
+  const orders = createKiq({ backend, idleWait: { minMs: 5_000, maxMs: 5_000 } });
+
+  async function transact<T>(end: 'COMMIT' | 'ROLLBACK', fn: () => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await backend.inTransaction(client, fn);
+      await client.query(end);
+      return result;
+    } finally {
+      client.release();
+    }
+  }
+
+  it('shows a job to workers once the transaction commits, and wakes them', async () => {
+    const queue = randomUUID();
+    const task = orders.task('bill', { queue }, async (id: number) => id * 2);
+    const worker = orders.worker({ queues: [queue], concurrency: 1 });
+    await worker.start();
+    await sleep(500);
+    const handle = await transact('COMMIT', async () => {
+      const added = await task.kiq(21);
+      expect(await added.state()).toBe('waiting');
+      expect(await orders.counts({ queue })).toMatchObject({ waiting: 0, completed: 0 });
+      return added;
+    });
+    expect(await handle.result({ timeout: 1_500 })).toBe(42);
+    await worker.close();
+  });
+
+  it('forgets what it did when the transaction rolls back', async () => {
+    const queue = randomUUID();
+    const task = orders.task('refund', { queue }, async (_: number) => {});
+    const kept = await task.kiq(1);
+    const early = await task.kiq(2, { delay: 60_000 });
+    const lost = await transact('ROLLBACK', async () => {
+      expect(await kept.cancel()).toBe(true);
+      expect(await early.runNow()).toBe(true);
+      return task.kiq(3);
+    });
+    expect([await kept.state(), await early.state(), await lost.state()]).toEqual([
+      'waiting',
+      'delayed',
+      null,
+    ]);
+  });
+
+  it('uses the pool again for work that outlives the function', async () => {
+    const job = newJob({ queue: randomUUID() });
+    const late = await transact('ROLLBACK', async () => ({ added: sleep(50).then(() => backend.add(job)) }));
+    expect(await late.added).toMatchObject({ created: true });
+    expect(await backend.get(job)).toMatchObject({ state: 'waiting' });
+  });
 });
 
 it('adds a job even when NOTIFY fails', async () => {
