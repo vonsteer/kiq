@@ -4,17 +4,21 @@ import { startTimer } from '../../timers.js';
 export interface Poller {
   /** Starts to receive, unless it already does. It stops by itself when nothing is wanted. */
   wake(): void;
-  /** How long the open receive has waited for messages. */
+  /** How long the last receive has waited for messages. */
   openMs(): number;
-  /** Waits for the open receive. SQS would still answer an aborted one, and hide those messages for a whole lease. */
+  /** Waits for the open receives. SQS would still answer an aborted one, and hide those messages for a whole lease. */
   stop(): Promise<void>;
 }
 
 const MAX_MESSAGES = 10;
+const MAX_OPEN = 5;
 const LONG_POLL_SECONDS = 10;
 const STOP_LIMIT_MS = (LONG_POLL_SECONDS + 2) * 1_000;
 
-/** Keeps at most one receive open on an SQS queue, because an idle queue costs as much as its open receives. */
+/**
+ * Keeps one receive open on a quiet SQS queue, because an idle queue costs as much as its open receives.
+ * Each full answer adds one, and each other answer takes one away.
+ */
 export function createPoller(args: {
   client: SQSClient;
   url: string;
@@ -26,45 +30,63 @@ export function createPoller(args: {
 }): Poller {
   const { client, url, room, visibilityMs, onMessages, onError } = args;
   let openedAt = 0;
-  let polling: Promise<void> | undefined;
+  let open = 0;
+  let target = 1;
+  let asked = 0;
+  const polls = new Set<Promise<void>>();
   let stopping: Promise<void> | undefined;
   let isWokenAgain = false;
   let abort = new AbortController();
 
-  async function receive(signal: AbortSignal): Promise<void> {
+  const free = (): number => Math.min(room() - asked, MAX_MESSAGES);
+
+  async function receive({ max, signal }: { max: number; signal: AbortSignal }): Promise<void> {
     const hiddenMs = visibilityMs();
     const command = new ReceiveMessageCommand({
       QueueUrl: url,
-      MaxNumberOfMessages: Math.min(room(), MAX_MESSAGES),
+      MaxNumberOfMessages: max,
       WaitTimeSeconds: LONG_POLL_SECONDS,
       VisibilityTimeout: Math.ceil(hiddenMs / 1_000),
       MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp'],
     });
     openedAt = Date.now();
-    const { Messages = [] } = await client.send(command, { abortSignal: signal });
-    onMessages({ messages: Messages, hiddenUntil: Date.now() + hiddenMs });
+    asked += max;
+    try {
+      const { Messages = [] } = await client.send(command, { abortSignal: signal });
+      target = Messages.length === max ? Math.min(target + 1, MAX_OPEN) : Math.max(target - 1, 1);
+      onMessages({ messages: Messages, hiddenUntil: Date.now() + hiddenMs });
+    } finally {
+      asked -= max;
+    }
   }
 
   async function poll(signal: AbortSignal): Promise<void> {
+    open += 1;
     try {
-      while (!stopping && room() > 0) await receive(signal);
+      while (!stopping && open <= target && free() > 0) {
+        await receive({ max: free(), signal });
+        wake();
+      }
     } catch (error) {
+      target = 1;
       if (!signal.aborted) onError(error);
     } finally {
-      polling = undefined;
+      open -= 1;
     }
   }
 
   function wake(): void {
-    if (room() === 0) return;
-    if (stopping) isWokenAgain = true;
-    else polling ??= poll(abort.signal);
+    if (stopping) isWokenAgain ||= room() > 0;
+    while (!stopping && open < target && free() > 0) {
+      const polling = poll(abort.signal).finally(() => polls.delete(polling));
+      polls.add(polling);
+    }
   }
 
-  async function finish(open: Promise<void>): Promise<void> {
+  async function finish(): Promise<void> {
     isWokenAgain = false;
     const limit = startTimer(() => abort.abort(), STOP_LIMIT_MS);
-    await open;
+    await Promise.all(polls);
     clearTimeout(limit);
     abort = new AbortController();
     stopping = undefined;
@@ -74,10 +96,10 @@ export function createPoller(args: {
   return {
     wake,
 
-    openMs: () => (polling ? Date.now() - openedAt : 0),
+    openMs: () => (open > 0 ? Date.now() - openedAt : 0),
 
     async stop() {
-      if (polling) stopping ??= finish(polling);
+      if (open > 0) stopping ??= finish();
       await stopping;
     },
   };

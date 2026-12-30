@@ -263,6 +263,27 @@ describe('a light queue', () => {
     await expect(backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).rejects.toThrow('failed');
   });
 
+  it('sends again what SQS throttled in a batch, and only that', async () => {
+    const queue = await makeQueue();
+    const client = createSqsClient();
+    const sizes: number[] = [];
+    client.middlewareStack.add(
+      (next, context) => async (args) => {
+        if (context['commandName'] !== 'SendMessageBatchCommand') return next(args);
+        const { Entries } = JSON.parse(JSON.stringify(args.input));
+        sizes.push(Entries.length);
+        if (sizes.length > 1) return next(args);
+        const Failed = [{ Id: '1', Code: 'RequestThrottled', Message: 'slow down', SenderFault: false }];
+        return { response: {}, output: { $metadata: {}, Failed } };
+      },
+      { step: 'initialize' },
+    );
+    const backend = openLight({ client });
+    await Promise.all(['a', 'b', 'c'].map((id) => backend.add(newJob({ queue, id }))));
+    expect(sizes).toEqual([3, 1]);
+    expect(await claimOne({ backend, queue })).toMatchObject({ job: { id: 'b' } });
+  });
+
   it('rejects a job that SQS refuses', async () => {
     const queue = await makeQueue();
     const { client } = setup.options;
@@ -309,11 +330,13 @@ describe('a shared SQS queue', () => {
     const [mails, reports] = [`mails-${randomUUID()}`, `reports-${randomUUID()}`];
     const backend = openLight({ jobsUrl });
     const watcher = backend.watch({ queue: reports });
-    await backend.add(newJob({ queue: mails, id: 'kept' }));
-    await watcher.wait({ max: 1, ms: 500, signal: new AbortController().signal });
+    const ids = Array.from({ length: 60 }, (_, n) => String(n));
+    await Promise.all(ids.map((id) => backend.add(newJob({ queue: mails, id }))));
+    await watcher.wait({ max: 50, ms: 500, signal: new AbortController().signal });
     await watcher.close();
-    const lease = await claimOne({ backend: openLight({ jobsUrl }), queue: mails });
-    expect(lease).toMatchObject({ stalled: false, job: { id: 'kept', attemptsMade: 1 } });
+    const leases = await claimJobs({ backend: openLight({ jobsUrl }), queue: mails, count: 60 });
+    expect(new Set(leases.map(({ job }) => job.id)).size).toBe(60);
+    for (const { stalled, job } of leases) expect([stalled, job.attemptsMade]).toEqual([false, 1]);
   });
 });
 
@@ -583,6 +606,42 @@ describe('errors and delays', () => {
     await expect
       .poll(() => claim(light).then(() => '', String), { timeout: 5_000 })
       .toContain('is not tracked here');
+  });
+
+  it('receives in parallel while a queue is busy, and once when it is quiet', async () => {
+    const queue = await makeQueue();
+    const client = createSqsClient();
+    let [now, most] = [0, 0];
+    client.middlewareStack.add(
+      (next, context) => async (args) => {
+        const isReceive = context['commandName'] === 'ReceiveMessageCommand';
+        if (!isReceive || !JSON.stringify(args.input).includes(queue)) return next(args);
+        now += 1;
+        most = Math.max(most, now);
+        return next(args).finally(() => {
+          now -= 1;
+        });
+      },
+      { step: 'initialize' },
+    );
+    const backend = openLight({ client });
+    const ids = Array.from({ length: 200 }, (_, n) => String(n));
+    await Promise.all(ids.map((id) => backend.add(newJob({ queue, id }))));
+    const claimed = new Set<string>();
+    while (claimed.size < ids.length) {
+      const leases = await backend.claim({ queue, max: 50, leaseMs: LEASE_MS });
+      for (const { job } of leases) claimed.add(job.id);
+      await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+    }
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(5);
+    const watcher = backend.watch({ queue });
+    const stopped = new AbortController();
+    const waiting = watcher.wait({ max: 50, ms: 60_000, signal: stopped.signal });
+    await expect.poll(() => now, { timeout: 60_000 }).toBe(1);
+    stopped.abort();
+    await waiting;
+    await watcher.close();
   });
 
   it('keeps receiving for a watcher when another one closes', async () => {

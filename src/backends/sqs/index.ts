@@ -171,7 +171,8 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     async claim({ leaseMs, ...want }) {
       for (const lane of lanesOf(want.queue)) lane.useLease(leaseMs);
       const taken = failure ? [] : await takeOrWait(want);
-      const opened = await Promise.allSettled(taken.map(open));
+      const left = { ...want, max: want.max - taken.length };
+      const opened = await receiveWhile(left, () => Promise.allSettled(taken.map(open)));
       const leases = opened.flatMap((result) => (result.status === 'fulfilled' ? result.value : []));
       const failed = opened.find((result) => result.status === 'rejected');
       if (failed) failure = { error: failed.reason };

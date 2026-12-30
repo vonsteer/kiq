@@ -6,7 +6,7 @@ import { addressOf } from './message.js';
 import type { Mode } from './mode.js';
 import type { RowClaim, Rows } from './rows.js';
 
-const LOOK_AGAIN_MS = [50, 100, 200];
+const LOOK_AGAIN_MS = [0, 10, 40, 100, 200];
 const FRESH_MS = 1_000;
 const ADD_TIMEOUT_MS = 30_000;
 const FORGET_MS = 60_000;

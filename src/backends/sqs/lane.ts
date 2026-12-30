@@ -31,7 +31,7 @@ export interface Lane {
   stop(): Promise<void>;
 }
 
-const HELD_LIMIT = 10;
+const HELD_LIMIT = 50;
 const DEFAULT_LEASE_MS = 30_000;
 const ANSWER_MS = 200;
 
