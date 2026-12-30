@@ -1,0 +1,84 @@
+site_name: kiq
+site_description: A typed job queue for Node.js that runs on Postgres, Redis, Valkey or SQS
+site_url: https://kiq.readthedocs.io
+repo_url: https://github.com/vonsteer/kiq
+repo_name: vonsteer/kiq
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  variant: classic
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+      primary: deep purple
+      accent: deep purple
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+      primary: deep purple
+      accent: deep purple
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+      primary: deep purple
+      accent: deep purple
+  icon:
+    repo: fontawesome/brands/github
+  logo: icons/icon.svg
+  favicon: icons/icon.svg
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.expand
+    - navigation.footer
+    - content.code.copy
+    - content.tabs.link
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+plugins:
+  - search
+
+exclude_docs: |
+  requirements.*
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guide:
+      - Tasks and jobs: tasks.md
+      - Retries and failures: retries.md
+      - Workers: workers.md
+      - Schedules: schedules.md
+      - Backends: backends.md
+      - Testing: testing.md
+  - From Bull and BullMQ:
+      - Migrating from Bull: migrating-from-bull.md
+      - Migrating from BullMQ: migrating-from-bullmq.md
+      - Compatibility: compatibility.md
+  - Advanced:
+      - Big payloads: big-payloads.md
+      - Tracing: tracing.md
+  - API reference: reference.md
+  - Contributing: https://github.com/vonsteer/kiq/blob/main/CONTRIBUTING.md

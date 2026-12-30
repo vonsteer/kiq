@@ -29,6 +29,8 @@ jobs:
       - run: npm run example
       - run: npm run check:package
       - run: npm audit --omit=dev
+      - run: python3 -m venv .venv && .venv/bin/pip install --require-hashes -r docs/requirements.txt
+      - run: .venv/bin/zensical build --strict
 
   test:
     runs-on: ubuntu-latest

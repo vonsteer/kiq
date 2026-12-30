@@ -97,7 +97,7 @@ Track the queues where you need any of these, or where a `jobId` must stay uniqu
 
 Without tracking, progress and changed data are kept in the memory of the worker and go into the message of the next attempt. They are lost if the worker dies.
 
-SQS doesn't deliver a message twice while a worker holds it. In both modes a job runs again if its worker dies or loses its lease, and the job is then reported as stalled. Set `maxStalledCount: 0` on the worker to fail such a job. In rare cases that also fails a job that never started: SQS can hand it over just as a worker closes.
+SQS doesn't deliver a message twice while a worker holds it. In both modes a job whose worker dies or loses its lease is reported as stalled, and [runs again if it has attempts left](retries.md#when-a-worker-dies). Set `maxStalledCount: 0` on the worker to always fail such a job. In rare cases that also fails a job that never started: SQS can hand it over just as a worker closes.
 
 ### Priorities
 

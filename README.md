@@ -57,7 +57,7 @@ await pool.end();
 ```
 
 > [!IMPORTANT]
-> A job can run more than once. If a worker dies or loses its lease, another worker runs the job again, so write handlers that are safe to repeat. The same is true of Bull and BullMQ.
+> A job can run more than once. A retry runs the whole handler again, and so does another worker when the first one dies. Write handlers that are safe to repeat. The same is true of Bull and BullMQ.
 
 ## Backends
 
