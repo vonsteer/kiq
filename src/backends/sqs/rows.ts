@@ -19,7 +19,7 @@ import { type Change, unlessRejected, updateInput } from './update.js';
 
 type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
 
-/** `missing` can also mean that `add` has not written the row yet. */
+/** `missing` can also mean that `add` has not written the row yet, or wrote it while we looked. */
 export type RowClaim = Lease | 'missing' | 'outdated';
 
 /** One row per job. The version of a row names the only message that may run the job. */
@@ -109,8 +109,8 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     token: string;
   }): Promise<RowClaim> {
     const { ref, row, version, token } = args;
-    const { token: holder } = readObject(row, 'item');
-    if (typeof holder !== 'string') return 'outdated';
+    const { token: holder, version: current } = readObject(row, 'item');
+    if (typeof holder !== 'string') return current === version ? 'missing' : 'outdated';
     if (holder === token) return toLease({ ref, row, token, stalled: false });
     const taken = await apply({
       key: jobKey(ref),
@@ -160,7 +160,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       });
       if (claimed) return toLease({ ref, row: claimed, token, stalled: false });
       const row = await read(ref);
-      return row === undefined ? 'missing' : takeOver({ ref, row, version, token });
+      return row === undefined || isExpired(row) ? 'missing' : takeOver({ ref, row, version, token });
     },
 
     async requeue({ lease, version, retry }) {

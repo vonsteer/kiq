@@ -97,7 +97,7 @@ Track the queues where you need any of these, or where a `jobId` must stay uniqu
 
 Without tracking, progress and changed data are kept in the memory of the worker and go into the message of the next attempt. They are lost if the worker dies.
 
-SQS doesn't deliver a message twice while a worker holds it. In both modes a job whose worker dies or loses its lease is reported as stalled, and [runs again if it has attempts left](retries.md#when-a-worker-dies). Set `maxStalledCount: 0` on the worker to always fail such a job. In rare cases that also fails a job that never started: SQS can hand it over just as a worker closes.
+SQS doesn't deliver a message twice while a worker holds it. In both modes a job whose worker dies or loses its lease is reported as stalled, and [runs again if it has attempts left](retries.md#when-a-worker-dies). Set `maxStalledCount: 0` on the worker to always fail such a job. In rare cases that also fails a job that never started: SQS can hand it over just as the process is killed.
 
 ### Priorities
 
@@ -270,7 +270,8 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 
 ### Costs and limits
 
-- One process keeps one receive open per SQS queue, which is about 130,000 requests a month per queue and process when it is idle.
+- One process keeps one receive open per SQS queue, which is about 260,000 requests a month per queue and process when it is idle.
+- `worker.close()` waits for that open receive, up to 10 seconds, while running jobs finish. Without the wait, SQS would hand the next jobs to the closed worker and hide them until the lease ends.
 - The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 queues.
 - `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.
 - With `tracking`, each process that runs workers reads one row every 5 seconds to see which queues are paused. That is about 520,000 small reads a month.

@@ -1,8 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  CreateTableCommand,
+  DeleteTableCommand,
+  DynamoDBClient,
+  waitUntilTableExists,
+} from '@aws-sdk/client-dynamodb';
 import { CreateQueueCommand, GetQueueAttributesCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { jobsQueueAttributes, type SqsBackendOptions, tableDefinition } from '@vonsteer/kiq/sqs';
-import { aws } from './env.ts';
+import { aws, isRealAws, sqsUrl } from './env.ts';
+
+/** How long AWS may take before a new queue answers. */
+const NEW_QUEUE_MS = isRealAws ? 1_000 : 0;
 
 export interface AwsSetup {
   options: SqsBackendOptions & Required<Pick<SqsBackendOptions, 'tracking'>>;
@@ -18,13 +27,27 @@ export interface AwsSetup {
   close(): Promise<void>;
 }
 
+/** Receives for at most 1 s on the emulator, so that tests close fast. */
+export function createSqsClient(): SQSClient {
+  const client = new SQSClient(aws);
+  if (isRealAws) return client;
+  client.middlewareStack.add(
+    (next) => (args) => {
+      if ('WaitTimeSeconds' in args.input) args.input.WaitTimeSeconds = 1;
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  return client;
+}
+
 /** Every kiq queue has a FIFO queue of its own. Processes that use the same name share everything. */
 export function connectAws(name: string): AwsSetup {
-  const sqs = new SQSClient(aws);
+  const sqs = createSqsClient();
   const dynamo = new DynamoDBClient(aws);
-  const urlOf = (queue: string): string => `${aws.endpoint}/${aws.credentials.accessKeyId}/${queue}`;
-  const table = `kiq-${name}`;
-  const delays = `kiq-delays-${name}`;
+  const urlOf = (queue: string): string => `${sqsUrl}/${queue}`;
+  const table = `kiq-test-${name}`;
+  const delays = `kiq-test-delays-${name}`;
   const jobsUrl = (queue: string, level = 0): string => urlOf(`${nameOf(queue, level)}.fifo`);
   return {
     options: { client: sqs, jobsUrl, delaysUrl: urlOf(delays), tracking: { client: dynamo, table } },
@@ -32,12 +55,14 @@ export function connectAws(name: string): AwsSetup {
     async create() {
       await dynamo.send(new CreateTableCommand(tableDefinition(table)));
       await sqs.send(new CreateQueueCommand({ QueueName: delays }));
+      await waitUntilTableExists({ client: dynamo, minDelay: 1, maxWaitTime: 60 }, { TableName: table });
     },
     async createQueue(queue, levels = 1) {
       for (let level = 0; level < levels; level++) {
         const QueueName = `${nameOf(queue, level)}.fifo`;
         await sqs.send(new CreateQueueCommand({ QueueName, Attributes: jobsQueueAttributes }));
       }
+      await sleep(NEW_QUEUE_MS);
     },
     async messagesIn(url) {
       const command = new GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['All'] });
@@ -57,7 +82,7 @@ export function connectAws(name: string): AwsSetup {
 }
 
 function nameOf(queue: string, level: number): string {
-  return level === 0 ? queue : `${queue}-${level}`;
+  return level === 0 ? `kiq-test-${queue}` : `kiq-test-${queue}-${level}`;
 }
 
 export async function setUpAws(): Promise<AwsSetup> {

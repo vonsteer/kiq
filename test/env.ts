@@ -5,7 +5,9 @@ export const redisUrl: string = process.env['KIQ_REDIS_URL'] ?? 'redis://127.0.0
 
 export const valkeyUrl: string = process.env['KIQ_VALKEY_URL'] ?? 'redis://127.0.0.1:63800';
 
-export const aws: {
+const awsAccount = process.env['KIQ_AWS_ACCOUNT'];
+const region = process.env['AWS_REGION'] ?? 'us-east-1';
+const emulator: {
   endpoint: string;
   region: string;
   credentials: { accessKeyId: string; secretAccessKey: string };
@@ -14,3 +16,13 @@ export const aws: {
   region: 'us-east-1',
   credentials: { accessKeyId: '000000000000', secretAccessKey: 'test' },
 };
+
+/** The emulator, or real AWS with the credentials of the shell when `KIQ_AWS_ACCOUNT` is set. */
+export const aws: { region: string; endpoint?: string; credentials?: (typeof emulator)['credentials'] } =
+  awsAccount ? { region } : emulator;
+
+export const isRealAws: boolean = awsAccount !== undefined;
+
+export const sqsUrl: string = awsAccount
+  ? `https://sqs.${region}.amazonaws.com/${awsAccount}`
+  : `${emulator.endpoint}/${emulator.credentials.accessKeyId}`;
