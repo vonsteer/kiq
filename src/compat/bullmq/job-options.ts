@@ -1,4 +1,5 @@
 import type { Backoff, JobOptions } from '../../types.js';
+import { fromKeepMs, KEEP_KEYS, type KeepJobs, toKeepMs } from '../keep-jobs.js';
 import { checkedJobId } from './job-id.js';
 import { assertSupportedKeys, unsupported } from './unsupported.js';
 
@@ -7,10 +8,7 @@ export interface BackoffOptions {
   delay?: number;
 }
 
-/** How long to keep a finished job. `age` is in seconds. */
-export interface KeepJobs {
-  age: number;
-}
+export type { KeepJobs };
 
 /** The BullMQ job options that kiq has. Any other option throws. */
 export interface JobsOptions {
@@ -21,8 +19,8 @@ export interface JobsOptions {
   /** A number is a fixed delay in milliseconds. */
   backoff?: number | BackoffOptions;
   priority?: number;
-  removeOnComplete?: boolean | KeepJobs;
-  removeOnFail?: boolean | KeepJobs;
+  removeOnComplete?: boolean | number | KeepJobs;
+  removeOnFail?: boolean | number | KeepJobs;
 }
 
 export type DefaultJobOptions = Omit<JobsOptions, 'jobId'>;
@@ -42,8 +40,8 @@ const PRIORITY_LIMIT = 2 ** 21 - 1;
 export function toKiqOptions(opts: JobsOptions): JobOptions {
   assertSupportedKeys({ given: opts, supported: SUPPORTED });
   const { jobId, delay, attempts, backoff, priority } = opts;
-  const keepCompletedMs = toKeepMs('removeOnComplete', opts.removeOnComplete);
-  const keepFailedMs = toKeepMs('removeOnFail', opts.removeOnFail);
+  const keepCompletedMs = toCheckedKeepMs('removeOnComplete', opts.removeOnComplete);
+  const keepFailedMs = toCheckedKeepMs('removeOnFail', opts.removeOnFail);
   const converted: JobOptions = { attempts: Math.max(attempts ?? 1, 1) };
   if (jobId) converted.jobId = checkedJobId(jobId);
   if (delay !== undefined) converted.delay = delay;
@@ -70,17 +68,9 @@ export function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   return { type, delay };
 }
 
-function toKeepMs(option: string, keep: boolean | KeepJobs | undefined): number | undefined {
-  if (keep === undefined || keep === false) return undefined;
-  if (keep === true) return 0;
-  if (typeof keep !== 'object') throw unsupported(`a number of jobs in ${option}`);
-  assertSupportedKeys({ given: keep, supported: ['age'], path: `${option}.` });
-  if (typeof keep.age !== 'number') throw unsupported(`${option} without an age`);
-  return keep.age * 1_000;
-}
-
-function fromKeepMs(ms: number): boolean | KeepJobs {
-  return ms === 0 || { age: ms / 1_000 };
+function toCheckedKeepMs(name: string, keep: boolean | number | KeepJobs | undefined): number | undefined {
+  if (typeof keep === 'object') assertSupportedKeys({ given: keep, supported: KEEP_KEYS, path: `${name}.` });
+  return toKeepMs(keep);
 }
 
 function checkedPriority(priority: number): number {

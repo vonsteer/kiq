@@ -7,6 +7,7 @@ import { contextOf } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { toBullOptions } from './options.js';
 import type { Queue } from './queue.js';
+import { repeatOf } from './repeat.js';
 import type { JobOptions, JobStatus } from './types.js';
 import { addUnsupportedJobMethods, type UnsupportedJobMethods, unsupported } from './unsupported.js';
 
@@ -42,7 +43,7 @@ export class Job<T = Untyped> {
     this.name = record.name;
     this.queue = queue;
     this.data = trustTaskType<T>(record.data);
-    this.opts = toBullOptions(record.opts);
+    this.opts = { ...toBullOptions(record.opts), repeat: repeatOf(record.meta) };
     this.attemptsMade = failedAttempts(record);
     this.timestamp = record.createdAt;
     this.delay = record.state === 'delayed' && record.attemptsMade === 0 ? delay : 0;

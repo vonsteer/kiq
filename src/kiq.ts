@@ -39,7 +39,14 @@ export interface Kiq {
   task<D = void, R = unknown>(name: string, options: TaskOptions, handler: Handler<D, R>): Task<D, R>;
   task<D = void, R = unknown>(name: string, handler: Handler<D, R>): Task<D, R>;
   /** Sends a job by name, for producers that don't have the task. */
-  add(job: { queue: string; name: string; data: unknown; opts?: JobOptions }): Promise<JobHandle<unknown>>;
+  add(job: {
+    queue: string;
+    name: string;
+    data: unknown;
+    opts?: JobOptions;
+    /** Travels with the job to middleware and `ctx.job.meta`. */
+    meta?: Record<string, string>;
+  }): Promise<JobHandle<unknown>>;
   handle(ref: JobRef): JobHandle<unknown>;
   get(ref: JobRef): Promise<JobRecord | null>;
   /** Lists jobs in one state, oldest first. */
@@ -84,6 +91,7 @@ export function createKiq(options: KiqOptions): Kiq {
     name: string;
     data: unknown;
     opts: JobOptions;
+    meta?: Record<string, string>;
   }): Promise<JobRef> {
     assertSupported(backend, args.opts);
     const job = newJob(args);
@@ -168,12 +176,18 @@ function createRuntime(options: KiqOptions): KiqRuntime {
   };
 }
 
-function newJob(args: { queue: string; name: string; data: unknown; opts: JobOptions }): NewJob {
+function newJob(args: {
+  queue: string;
+  name: string;
+  data: unknown;
+  opts: JobOptions;
+  meta?: Record<string, string>;
+}): NewJob {
   const createdAt = Date.now();
   return {
+    meta: {},
     ...args,
     id: args.opts.jobId ?? randomUUID(),
-    meta: {},
     createdAt,
     runAt: createdAt + Math.max(args.opts.delay ?? 0, 0),
   };

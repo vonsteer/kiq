@@ -134,10 +134,13 @@ describe('Queue.add', () => {
     expect((await queue.getJob(id))?.data).toEqual({});
   });
 
-  it('uses the retention of kiq when removeOnComplete is false', async () => {
-    const { id } = await queue.add('a', 1, { removeOnComplete: false });
-    expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({ attempts: 1 });
-  });
+  it.each([false, 100, { count: 5 }, {}])(
+    'uses the retention of kiq with removeOnComplete %j',
+    async (keep) => {
+      const { id } = await queue.add('a', 1, { removeOnComplete: keep });
+      expect((await kiq.get({ queue: 'q', id }))?.opts).toEqual({ attempts: 1 });
+    },
+  );
 
   it.each<[string, Record<string, unknown>]>([
     ['lifo', { lifo: true }],
@@ -152,10 +155,7 @@ describe('Queue.add', () => {
     ['typo', { typo: 1 }],
     ['backoff.jitter', { backoff: { type: 'fixed', delay: 1, jitter: 0.5 } }],
     ['the backoff type custom', { backoff: { type: 'custom' } }],
-    ['a number of jobs in removeOnComplete', { removeOnComplete: 100 }],
-    ['removeOnComplete.count', { removeOnComplete: { age: 1, count: 1 } }],
     ['removeOnFail.limit', { removeOnFail: { age: 1, limit: 1 } }],
-    ['removeOnFail without an age', { removeOnFail: {} }],
   ])('refuses %s', async (option, opts) => {
     await expect(queue.add('a', 1, opts)).rejects.toEqual(unsupported(option));
     await expect(

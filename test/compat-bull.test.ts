@@ -147,8 +147,8 @@ describe('add', () => {
     ['stackTraceLimit', { stackTraceLimit: 1 }],
     ['debounce', { debounce: { id: 'x' } }],
     ['typo', { typo: 1 }],
-    ['removeOnComplete with a number or an object', { removeOnComplete: 10 }],
-    ['removeOnFail with a number or an object', { removeOnFail: { age: 1 } }],
+    ['removeOnComplete.limit', { removeOnComplete: { age: 1, limit: 1 } }],
+    ['removeOnFail.limit', { removeOnFail: { limit: 1 } }],
     ['backoff.type jitter', { backoff: { type: 'jitter' } }],
     ['backoff.options', { backoff: { type: 'fixed', options: {} } }],
     ['priority 2097152 (outside 1 to 2097151)', { priority: 2_097_152 }],
@@ -166,6 +166,7 @@ describe('add', () => {
 
   it('refuses a number that is not one', async () => {
     const { queue } = createQueue();
+    await expect(queue.add({}, { removeOnFail: { age: Number.NaN } })).rejects.toThrow(TypeError);
     await expect(queue.add({}, { delay: Number.NaN })).rejects.toThrow(TypeError);
   });
 
@@ -248,6 +249,42 @@ describe('repeat', () => {
     await queue.removeRepeatable(every);
     await advance(30_000);
     expect(await queue.count()).toBe(0);
+    await queue.close();
+  });
+
+  it('lists repeats by their next run, and removes one by its key', async () => {
+    const { queue } = createQueue();
+    await queue.add('fast', {}, { repeat: every, jobId: 5 });
+    await queue.add('daily', {}, { repeat: { cron: '0 12 * * *', tz: 'UTC' } });
+    await queue.add('yearly', {}, { repeat: { cron: '0 0 1 6 *' } });
+    const fast = { name: 'fast', id: '5', endDate: null, tz: null, cron: null, every: 10_000 };
+    const daily = { name: 'daily', id: null, endDate: null, tz: 'UTC', cron: '0 12 * * *', every: null };
+    const yearly = { name: 'yearly', tz: null, cron: '0 0 1 6 *' };
+    expect(await queue.getRepeatableJobs(0, -1, true)).toMatchObject([
+      { ...fast, next: Date.now() + 10_000 },
+      { ...daily, next: Date.parse('2023-11-15T12:00:00Z') },
+      yearly,
+    ]);
+    expect(await queue.getRepeatableJobs()).toMatchObject([yearly, daily, fast]);
+    expect(await queue.getRepeatableJobs(1, 1)).toMatchObject([daily]);
+    for (const { key, name } of await queue.getRepeatableJobs()) {
+      if (name === 'fast') await queue.removeRepeatableByKey(key);
+    }
+    expect(await queue.getRepeatableCount()).toBe(2);
+    expect((await queue.getDelayed()).map(({ name }) => name)).not.toContain('fast');
+    await queue.removeRepeatableByKey('unknown');
+    await queue.close();
+  });
+
+  it('shows the repeat in the options of each scheduled job', async () => {
+    const { queue } = createQueue();
+    const seen: unknown[] = [];
+    void queue.process(async (job) => void seen.push(job.opts.repeat));
+    const job = await queue.add({}, { repeat: every });
+    expect(job.opts.repeat).toEqual(every);
+    await queue.add({});
+    await advance(20_500);
+    expect(seen).toEqual([undefined, every, every]);
     await queue.close();
   });
 
@@ -651,6 +688,24 @@ describe('reading jobs', () => {
   });
 });
 
+describe('removeOnComplete and removeOnFail', () => {
+  it.each<[JobOptions['removeOnComplete'], number | undefined, JobOptions['removeOnComplete']]>([
+    [true, 0, true],
+    [0, 0, true],
+    [{ count: 0 }, 0, true],
+    [{ age: 60, count: 5 }, 60_000, { age: 60 }],
+    [{ count: 5 }, undefined, undefined],
+    [100, undefined, undefined],
+    [false, undefined, undefined],
+  ])('takes %j', async (keep, keepMs, shown) => {
+    const { queue, kiq } = createQueue({ defaultJobOptions: { removeOnComplete: keep } });
+    const { id, opts } = await queue.add({}, { removeOnFail: keep });
+    const record = await kiq.get({ queue: 'mail', id });
+    expect([record?.opts.keepCompletedMs, record?.opts.keepFailedMs]).toEqual([keepMs, keepMs]);
+    expect([opts.removeOnComplete, opts.removeOnFail]).toEqual([shown, shown]);
+  });
+});
+
 describe('close', () => {
   it('waits for the running job, then resolves process', async () => {
     const { queue } = createQueue();
@@ -814,8 +869,6 @@ describe('what kiq does not do', () => {
     'obliterate',
     'retryJobs',
     'removeJobs',
-    'getRepeatableJobs',
-    'removeRepeatableByKey',
     'getJobLogs',
     'getMetrics',
     'getWorkers',

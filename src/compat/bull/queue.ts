@@ -11,7 +11,8 @@ import { Job } from './job.js';
 import { assertQueueOptions, toKiqOptions } from './options.js';
 import { callHandler, DEFAULT_JOB_NAME, parseProcessArgs } from './process-args.js';
 import { QueueGetters } from './queue-getters.js';
-import { isTooFarAway, nextSlotOptions, toSchedule } from './repeat.js';
+import { isTooFarAway, nextSlotOptions, repeatMeta, toSchedule } from './repeat.js';
+import { listRepeatables, type Repeatable, type RepeatableJob } from './repeatable-jobs.js';
 import { type NewBullJob, newRecord, sendJob } from './send.js';
 import { useBullTimeoutError } from './timeout.js';
 import type {
@@ -43,6 +44,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   readonly #settings: AdvancedSettings;
   readonly #handlers: Map<string, ProcessFunction<T>> = new Map();
   readonly #jobs: WeakMap<JobRecord, Job<T>> = new WeakMap();
+  readonly #repeatables: Map<string, Repeatable> = new Map();
   readonly #workers: Worker[] = [];
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #runsScheduler = false;
@@ -92,7 +94,21 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
 
   async removeRepeatable(...args: RemoveRepeatableArgs): Promise<void> {
     const [name, { jobId, ...repeat }] = args.length === 2 ? args : ([DEFAULT_JOB_NAME, args[0]] as const);
-    await this.kiq.unschedule(toSchedule({ queue: this.name, name, jobId, repeat }).name);
+    await this.removeRepeatableByKey(toSchedule({ queue: this.name, name, jobId, repeat }).name);
+  }
+
+  /** Stops a repeat that this process added. */
+  async removeRepeatableByKey(key: string): Promise<void> {
+    if (this.#repeatables.delete(key)) await this.kiq.unschedule(key);
+  }
+
+  /** Lists the repeats that this process added. */
+  async getRepeatableJobs(start = 0, end = -1, asc = false): Promise<RepeatableJob[]> {
+    return listRepeatables({ repeatables: this.#repeatables.values(), start, end, asc });
+  }
+
+  async getRepeatableCount(): Promise<number> {
+    return this.#repeatables.size;
   }
 
   async isReady(): Promise<this> {
@@ -139,8 +155,9 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     return added;
   }
 
-  async #addRepeatable(job: NewBullJob<T>, repeat: RepeatOptions): Promise<Job<T>> {
-    const { jobId, ...options } = job.opts;
+  async #addRepeatable(given: NewBullJob<T>, repeat: RepeatOptions): Promise<Job<T>> {
+    const { jobId, ...options } = given.opts;
+    const job = { ...given, meta: repeatMeta(repeat) };
     const schedule = toSchedule({ queue: this.name, name: job.name, jobId, repeat });
     const slot = { ...job, opts: { ...options, ...(await nextSlotOptions({ options, schedule })) } };
     const first = await this.#add(slot).catch((error) => {
@@ -150,6 +167,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     const kiq = (_: T, next: KiqJobOptions = {}): Promise<{ cancel(): Promise<boolean> }> =>
       sendJob({ kiq: this.kiq, queue: this.name, ...job, opts: { ...options, ...next } });
     this.kiq.schedule({ options, kiq }, job.data, schedule);
+    this.#repeatables.set(schedule.name, { name: job.name, jobId, schedule });
     if (!this.#runsScheduler) this.kiq.startScheduler();
     this.#runsScheduler = true;
     return first;

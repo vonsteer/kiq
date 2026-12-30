@@ -8,20 +8,21 @@ export interface NewBullJob<T> {
   name: string;
   data: T;
   opts: KiqJobOptions;
+  meta?: Record<string, string>;
 }
 
 /** On a backend without priorities, a job without one is sent as it is. */
 export async function sendJob<T>(
   args: NewBullJob<T> & { kiq: Kiq; queue: string },
 ): Promise<JobHandle<unknown>> {
-  const { kiq, queue, name, opts } = args;
-  const data = args.data || {};
+  const { kiq, opts, ...rest } = args;
+  const job = { ...rest, data: args.data || {} };
   try {
-    return await kiq.add({ queue, name, data, opts });
+    return await kiq.add({ ...job, opts });
   } catch (error) {
     const { priority, ...withoutPriority } = opts;
     if (priority !== NO_PRIORITY || !(error instanceof KiqUnsupportedError)) throw error;
-    return kiq.add({ queue, name, data, opts: withoutPriority });
+    return kiq.add({ ...job, opts: withoutPriority });
   }
 }
 
@@ -32,9 +33,9 @@ export function newRecord<T>(
   const { opts, createdAt } = args;
   const { delay = 0, jobId = '' } = opts;
   return {
+    meta: {},
     ...args,
     id: args.id ?? jobId,
-    meta: {},
     runAt: createdAt + delay,
     attemptsMade: 0,
     stalledCount: 0,

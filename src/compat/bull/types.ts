@@ -1,6 +1,9 @@
 import type { Kiq } from '../../kiq.js';
+import type { KeepJobs as KeepJobsOptions } from '../keep-jobs.js';
 import type { Untyped } from '../untyped.js';
 import type { Job } from './job.js';
+
+export type { KeepJobsOptions };
 
 export type JobId = number | string;
 
@@ -39,8 +42,8 @@ export interface JobOptions {
   backoff?: number | BackoffOptions | undefined;
   timeout?: number | undefined;
   jobId?: JobId | undefined;
-  removeOnComplete?: boolean | undefined;
-  removeOnFail?: boolean | undefined;
+  removeOnComplete?: boolean | number | KeepJobsOptions | undefined;
+  removeOnFail?: boolean | number | KeepJobsOptions | undefined;
 }
 
 export interface BulkJob<T = Untyped> {
