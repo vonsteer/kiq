@@ -3,11 +3,13 @@ import { createBell } from '../../bell.js';
 import type { WakeUp } from '../../types.js';
 import listenSql from './listen.sql';
 import notifySql from './notify.sql';
+import type { Transactions } from './transaction.js';
 
 type Disconnect = () => void;
 
 /** Wakes workers with NOTIFY. Listening holds one connection of the pool while a worker runs. */
-export function postgresWakeUp({ pool, schema }: { pool: Pool; schema: string }): WakeUp {
+export function postgresWakeUp(args: { pool: Pool; schema: string; transactions: Transactions }): WakeUp {
+  const { pool, schema, transactions } = args;
   const bell = createBell();
   const notify = createNotifier(pool);
   const canListen = pool.options.max > 1;
@@ -59,6 +61,8 @@ export function postgresWakeUp({ pool, schema }: { pool: Pool; schema: string })
 
   return {
     async ring({ queue }) {
+      const client = transactions.current();
+      if (client) return void (await client.query(notifySql, [[addressOf(queue)]]));
       if (!canListen) await bell.ring({ queue: addressOf(queue) });
       await notify(addressOf(queue));
     },

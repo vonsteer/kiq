@@ -12,3 +12,8 @@ export function backoffDelay({ backoff, attempt }: FailedAttempt): number {
   if (!backoff) return 0;
   return backoff.type === 'fixed' ? backoff.delay : backoff.delay * 2 ** (attempt - 1);
 }
+
+/** Spreads out the retries of jobs that failed together. */
+export function withJitter({ delay, jitter = 0 }: { delay: number; jitter?: number | undefined }): number {
+  return Math.round(delay * (1 - Math.random() * jitter));
+}

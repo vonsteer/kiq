@@ -133,5 +133,6 @@ function decodeBackoff(value: unknown): Backoff {
   const fields = readObject(value, 'backoff');
   const type = readString(fields, 'type');
   if (type !== 'fixed' && type !== 'exponential') throw new KiqCorruptJobError(`unknown backoff ${type}`);
-  return { type, delay: readNumber(fields, 'delay') };
+  const jitter = isMissing(fields, 'jitter') ? {} : { jitter: readNumber(fields, 'jitter') };
+  return { type, delay: readNumber(fields, 'delay'), ...jitter };
 }

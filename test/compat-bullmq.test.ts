@@ -153,7 +153,6 @@ describe('Queue.add', () => {
     ['timestamp', { timestamp: 1 }],
     ['failParentOnFailure', { failParentOnFailure: true }],
     ['typo', { typo: 1 }],
-    ['backoff.jitter', { backoff: { type: 'fixed', delay: 1, jitter: 0.5 } }],
     ['the backoff type custom', { backoff: { type: 'custom' } }],
     ['removeOnFail.limit', { removeOnFail: { age: 1, limit: 1 } }],
   ])('refuses %s', async (option, opts) => {
@@ -165,6 +164,15 @@ describe('Queue.add', () => {
       ]),
     ).rejects.toEqual(unsupported(option));
     expect(await queue.count()).toBe(0);
+  });
+
+  it('takes a jitter, and checks it like BullMQ', async () => {
+    const backoff = { type: 'fixed', delay: 100, jitter: 0.5 } as const;
+    const { id } = await queue.add('a', 1, { backoff });
+    expect((await queue.getJob(id))?.opts.backoff).toEqual(backoff);
+    await expect(queue.add('a', 1, { backoff: { ...backoff, jitter: 2 } })).rejects.toThrow(
+      'Jitter should be between 0 and 1',
+    );
   });
 
   it('checks the priority like BullMQ', async () => {

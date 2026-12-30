@@ -34,6 +34,23 @@ Each statement runs once. A new version of kiq only adds statements at the end o
 
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 
+### Transactions
+
+`backend.inTransaction(client, fn)` sends the queries of `fn` through your own client, the one that ran `BEGIN`:
+
+```ts
+await backend.inTransaction(client, async () => {
+  await billOrder.kiq({ id });
+  await reminder.cancel();
+});
+```
+
+- Tasks, `kiq.add`, `handle.cancel()`, `handle.runNow()`, `handle.state()` and `kiq.get` use the transaction, also through the Bull and BullMQ layers. Everything else uses the pool.
+- Workers see and hear about the job when you commit.
+- `client` is a `pg` client. From an ORM, pass the `pg` client it holds.
+- Await every send in `fn`. One that finishes later goes through the pool.
+- If a query fails, Postgres aborts the transaction, so roll back.
+
 ## Redis and Valkey
 
 ```ts
