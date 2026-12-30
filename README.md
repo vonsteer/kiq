@@ -68,7 +68,7 @@ await pool.end();
 | SQS, with or without DynamoDB | `sqsBackend({ client, jobsUrl, delaysUrl })` from `@vonsteer/kiq/sqs` | At once, through long polling |
 | Memory, for tests             | `memoryBackend()` from `@vonsteer/kiq`                                | At once                       |
 
-You create the tables and the SQS queues. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
+kiq doesn't create tables or SQS queues, so you can use Terraform or your own migrations. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
 
 ## Usage
 

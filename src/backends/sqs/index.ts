@@ -32,6 +32,7 @@ export const jobsQueueAttributes: Record<string, string> = {
   DeduplicationScope: 'messageGroup',
   FifoThroughputLimit: 'perMessageGroupId',
   MessageRetentionPeriod: '1209600',
+  MaximumMessageSize: '1048576',
 };
 
 const MAX_PAYLOAD_BYTES = 350_000;
