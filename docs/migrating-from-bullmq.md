@@ -14,11 +14,11 @@ Files as processors don't work either. Pass a function. [Compatibility](compatib
 
 ## 2. Pick a backend
 
-| You have                            | Use                                                 |
-| ----------------------------------- | --------------------------------------------------- |
-| Postgres already, and modest volume | `kiq/postgres`                                      |
-| AWS, and no wish to run servers     | `kiq/sqs`, or `kiq/dynamodb` if you need priorities |
-| Redis you're happy with             | `kiq/redis`                                         |
+| You have                            | Use                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------- |
+| Postgres already, and modest volume | `@vonsteer/kiq/postgres`                                                |
+| AWS, and no wish to run servers     | `@vonsteer/kiq/sqs`, or `@vonsteer/kiq/dynamodb` if you need priorities |
+| Redis you're happy with             | `@vonsteer/kiq/redis`                                                   |
 
 ## 3. Make sure handlers are idempotent
 
@@ -26,16 +26,16 @@ A job can run twice, as before. Check the handlers that send money, emails or we
 
 ## 4. Swap the imports
 
-| Before           | After               |
-| ---------------- | ------------------- |
-| `bullmq`         | `kiq/bullmq`        |
-| `@nestjs/bullmq` | `kiq/nestjs/bullmq` |
+| Before           | After                         |
+| ---------------- | ----------------------------- |
+| `bullmq`         | `@vonsteer/kiq/bullmq`        |
+| `@nestjs/bullmq` | `@vonsteer/kiq/nestjs/bullmq` |
 
 Pass `kiq` where the `connection` was, to queues and to workers:
 
 ```ts
-import { createKiq } from 'kiq';
-import { Queue, Worker } from 'kiq/bullmq';
+import { createKiq } from '@vonsteer/kiq';
+import { Queue, Worker } from '@vonsteer/kiq/bullmq';
 
 const kiq = createKiq({ backend });
 const emails = new Queue('emails', { kiq });
@@ -45,7 +45,7 @@ const worker = new Worker('emails', async (job) => send(job.data), { kiq, concur
 With NestJS:
 
 ```ts
-import { BullModule } from 'kiq/nestjs/bullmq';
+import { BullModule } from '@vonsteer/kiq/nestjs/bullmq';
 
 BullModule.forRoot({ kiq });
 BullModule.registerQueue({ name: 'emails' });

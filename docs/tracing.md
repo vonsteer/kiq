@@ -4,7 +4,7 @@
 
 ```ts
 import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import type { Middleware } from 'kiq';
+import type { Middleware } from '@vonsteer/kiq';
 
 const tracer = trace.getTracer('kiq');
 

@@ -14,7 +14,7 @@ Every backend passes the same test suite, `test/conformance.ts`.
 Run the SQL once, with your migration tool:
 
 ```ts
-import { migrations } from 'kiq/postgres';
+import { migrations } from '@vonsteer/kiq/postgres';
 
 for (const sql of migrations()) await pool.query(sql);
 ```
@@ -33,7 +33,7 @@ All keys of a queue share one hash tag, so a queue stays on one cluster slot. Se
 
 ```ts
 import { CreateTableCommand, UpdateTimeToLiveCommand } from '@aws-sdk/client-dynamodb';
-import { tableDefinition, ttlAttribute } from 'kiq/dynamodb';
+import { tableDefinition, ttlAttribute } from '@vonsteer/kiq/dynamodb';
 
 await client.send(new CreateTableCommand(tableDefinition('jobs')));
 await client.send(

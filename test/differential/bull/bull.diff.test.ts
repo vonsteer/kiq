@@ -5,7 +5,7 @@ import { implementations } from './implementations.js';
 import { runScenario } from './run-scenario.js';
 import { scenarios } from './scenarios/index.js';
 
-it.each(scenarios)('kiq/bull behaves like Bull: $name', async (scenario) => {
+it.each(scenarios)('@vonsteer/kiq/bull behaves like Bull: $name', async (scenario) => {
   const expected = await runScenario(implementations.real, scenario);
   const actual = await runScenario(implementations.kiq, scenario);
   const differences = compareTraces({ expected, actual, toleranceMs: 250 });

@@ -1,4 +1,4 @@
-# kiq
+# @vonsteer/kiq
 
 ## 0.1.0
 

@@ -4,16 +4,16 @@ import { defineConfig, type Plugin } from 'vitest/config';
 const src = (file: string): string => fileURLToPath(new URL(`./src/${file}`, import.meta.url));
 
 const alias = [
-  { find: /^kiq$/, replacement: src('index.ts') },
-  { find: /^kiq\/postgres$/, replacement: src('backends/postgres/index.ts') },
-  { find: /^kiq\/redis$/, replacement: src('backends/redis/index.ts') },
-  { find: /^kiq\/dynamodb$/, replacement: src('backends/dynamodb/index.ts') },
-  { find: /^kiq\/sqs$/, replacement: src('backends/sqs/index.ts') },
-  { find: /^kiq\/s3$/, replacement: src('payloads/s3.ts') },
-  { find: /^kiq\/bull$/, replacement: src('compat/bull/index.ts') },
-  { find: /^kiq\/bullmq$/, replacement: src('compat/bullmq/index.ts') },
-  { find: /^kiq\/nestjs\/bull$/, replacement: src('compat/nestjs/bull.ts') },
-  { find: /^kiq\/nestjs\/bullmq$/, replacement: src('compat/nestjs/bullmq.ts') },
+  { find: /^@vonsteer\/kiq$/, replacement: src('index.ts') },
+  { find: /^@vonsteer\/kiq\/postgres$/, replacement: src('backends/postgres/index.ts') },
+  { find: /^@vonsteer\/kiq\/redis$/, replacement: src('backends/redis/index.ts') },
+  { find: /^@vonsteer\/kiq\/dynamodb$/, replacement: src('backends/dynamodb/index.ts') },
+  { find: /^@vonsteer\/kiq\/sqs$/, replacement: src('backends/sqs/index.ts') },
+  { find: /^@vonsteer\/kiq\/s3$/, replacement: src('payloads/s3.ts') },
+  { find: /^@vonsteer\/kiq\/bull$/, replacement: src('compat/bull/index.ts') },
+  { find: /^@vonsteer\/kiq\/bullmq$/, replacement: src('compat/bullmq/index.ts') },
+  { find: /^@vonsteer\/kiq\/nestjs\/bull$/, replacement: src('compat/nestjs/bull.ts') },
+  { find: /^@vonsteer\/kiq\/nestjs\/bullmq$/, replacement: src('compat/nestjs/bullmq.ts') },
 ];
 
 const textFiles: Plugin = {

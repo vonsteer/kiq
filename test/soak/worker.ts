@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createKiq } from 'kiq';
+import { createKiq } from '@vonsteer/kiq';
 import { type Kind, soakBackend } from './backends.ts';
 
 const kind: Kind = process.argv[2] === 'sqs' ? 'sqs' : 'postgres';

@@ -32,7 +32,7 @@ const real: Implementation = {
 };
 
 const kiq: Implementation = {
-  load: async () => trustTaskType<Library>((await import('kiq/bull')).default),
+  load: async () => trustTaskType<Library>((await import('@vonsteer/kiq/bull')).default),
   async open() {
     const { backend, close } = await openRedis();
     return {

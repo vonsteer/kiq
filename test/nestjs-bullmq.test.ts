@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Inject, type Provider, Scope } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Test, type TestingModule } from '@nestjs/testing';
-import type { Job, Queue } from 'kiq/bullmq';
+import type { Job, Queue } from '@vonsteer/kiq/bullmq';
 import {
   BullModule,
   getQueueToken,
@@ -10,7 +10,7 @@ import {
   OnWorkerEvent,
   Processor,
   WorkerHost,
-} from 'kiq/nestjs/bullmq';
+} from '@vonsteer/kiq/nestjs/bullmq';
 import { expect, it, vi } from 'vitest';
 import { testKiq } from './helpers.js';
 
@@ -83,7 +83,7 @@ it('runs a WorkerHost and its listeners', async () => {
 it('runs a request-scoped processor on a queue only forRoot knows', async () => {
   const kiq = testKiq();
   const app = await start([ScopedProcessor], kiq);
-  const { Queue: PlainQueue } = await import('kiq/bullmq');
+  const { Queue: PlainQueue } = await import('@vonsteer/kiq/bullmq');
   await new PlainQueue('scoped', { kiq }).add('job', '');
   await vi.waitFor(() => expect(seen).toEqual(['true on scoped']));
   await app.close();

@@ -20,7 +20,7 @@ const MISSING_KIQ = 'pass { kiq: createKiq({ backend }) }';
 const unsupported = (option: string) =>
   expect.objectContaining({
     code: 'KIQ_UNSUPPORTED',
-    message: `${option} is not supported by kiq/bullmq`,
+    message: `${option} is not supported by @vonsteer/kiq/bullmq`,
   });
 
 let kiq: Kiq;

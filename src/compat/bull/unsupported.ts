@@ -66,7 +66,7 @@ export type UnsupportedQueueMethods = Unsupported<(typeof QUEUE_METHODS)[number]
 export type UnsupportedJobMethods = Unsupported<(typeof JOB_METHODS)[number]>;
 
 export function unsupported(option: string): KiqUnsupportedError {
-  return new KiqUnsupportedError({ option, by: 'kiq/bull' });
+  return new KiqUnsupportedError({ option, by: '@vonsteer/kiq/bull' });
 }
 
 export function addUnsupportedQueueMethods(prototype: object): void {

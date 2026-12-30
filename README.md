@@ -7,12 +7,12 @@ Typed job queue for TypeScript. It stores jobs in Postgres, Redis, DynamoDB, or 
 ## Quick start
 
 ```sh
-npm install kiq pg
+npm install @vonsteer/kiq pg
 ```
 
 ```ts
-import { createKiq } from 'kiq';
-import { postgresBackend } from 'kiq/postgres';
+import { createKiq } from '@vonsteer/kiq';
+import { postgresBackend } from '@vonsteer/kiq/postgres';
 import pg from 'pg';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -38,13 +38,13 @@ await worker.close();
 
 kiq uses the clients you give it. It never reads credentials and never creates tables or queues. Create the Postgres tables first, with the SQL that `migrations()` returns. [Backends](docs/backends.md) has the setup for each one.
 
-| Backend                  | Setup                                                         |
-| ------------------------ | ------------------------------------------------------------- |
-| Postgres                 | `postgresBackend({ pool })` from `kiq/postgres`               |
-| Redis, single or cluster | `redisBackend({ client })` from `kiq/redis`                   |
-| DynamoDB                 | `dynamoBackend({ client, table })` from `kiq/dynamodb`        |
-| SQS + DynamoDB           | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `kiq/sqs` |
-| Memory, for tests        | `memoryBackend()` from `kiq`                                  |
+| Backend                  | Setup                                                                   |
+| ------------------------ | ----------------------------------------------------------------------- |
+| Postgres                 | `postgresBackend({ pool })` from `@vonsteer/kiq/postgres`               |
+| Redis, single or cluster | `redisBackend({ client })` from `@vonsteer/kiq/redis`                   |
+| DynamoDB                 | `dynamoBackend({ client, table })` from `@vonsteer/kiq/dynamodb`        |
+| SQS + DynamoDB           | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `@vonsteer/kiq/sqs` |
+| Memory, for tests        | `memoryBackend()` from `@vonsteer/kiq`                                  |
 
 ## More
 
@@ -59,7 +59,7 @@ kiq.queue('partner-api', { rateLimit: { max: 4, durationMs: 15_000 } });
 - **`jobId`** makes a send idempotent for as long as the job is kept: 1 day after it completes and 7 days after it fails, unless you set `keepCompletedMs` or `keepFailedMs`.
 - **Schedules** run in every worker process and need no leader. The slot is part of the job id, so each slot becomes one job.
 - **`UnrecoverableError`** fails a job at once, without more attempts.
-- **Big payloads** can go to S3 with `payloadStore: s3Payloads({ client, bucket })` from `kiq/s3`.
+- **Big payloads** can go to S3 with `payloadStore: s3Payloads({ client, bucket })` from `@vonsteer/kiq/s3`.
 
 - **Idle workers poll**, after 1 s and then up to every 5 s. Set `idleWait: { minMs, maxMs }` in `createKiq` if jobs on quiet queues must start sooner.
 

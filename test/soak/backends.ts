@@ -1,9 +1,9 @@
 import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { CreateQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
-import type { Backend } from 'kiq';
-import { tableDefinition } from 'kiq/dynamodb';
-import { migrations, postgresBackend } from 'kiq/postgres';
-import { sqsBackend } from 'kiq/sqs';
+import type { Backend } from '@vonsteer/kiq';
+import { tableDefinition } from '@vonsteer/kiq/dynamodb';
+import { migrations, postgresBackend } from '@vonsteer/kiq/postgres';
+import { sqsBackend } from '@vonsteer/kiq/sqs';
 import pg from 'pg';
 import { aws, postgresUrl } from '../env.ts';
 

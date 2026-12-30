@@ -16,7 +16,7 @@ export type RefusingEmitter<Method extends string, Static extends string = never
 const NODE_EVENTS = ['newListener', 'removeListener'];
 
 export function unsupported(option: string): KiqUnsupportedError {
-  return new KiqUnsupportedError({ option, by: 'kiq/bullmq' });
+  return new KiqUnsupportedError({ option, by: '@vonsteer/kiq/bullmq' });
 }
 
 export function assertSupportedKeys(args: {

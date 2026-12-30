@@ -1,5 +1,5 @@
 {
-  "name": "kiq",
+  "name": "@vonsteer/kiq",
   "version": "0.1.0",
   "description": "Typed job queue for Postgres, Redis, DynamoDB and SQS, with Bull and BullMQ compatible APIs",
   "license": "MIT",

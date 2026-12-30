@@ -29,7 +29,7 @@ const SETTINGS_KEYS = [
 export function assertQueueOptions(options: QueueOptions): void {
   if (!options?.kiq) {
     throw new Error(
-      'kiq/bull does not connect to Redis by itself, pass { kiq: createKiq({ backend }) } as the queue options',
+      '@vonsteer/kiq/bull does not connect to Redis by itself, pass { kiq: createKiq({ backend }) } as the queue options',
     );
   }
   const { settings = {}, limiter } = options;

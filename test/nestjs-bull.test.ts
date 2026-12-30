@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { type DynamicModule, Inject, Module, Scope } from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 import { Test, type TestingModule } from '@nestjs/testing';
-import type { Job, Queue } from 'kiq/bull';
+import type { Job, Queue } from '@vonsteer/kiq/bull';
 import {
   BullModule,
   getQueueToken,
@@ -11,7 +11,7 @@ import {
   OnQueueFailed,
   Process,
   Processor,
-} from 'kiq/nestjs/bull';
+} from '@vonsteer/kiq/nestjs/bull';
 import { expect, it, vi } from 'vitest';
 import { testKiq } from './helpers.js';
 

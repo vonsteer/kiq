@@ -1,6 +1,6 @@
 import { Inject } from '@nestjs/common';
-import type { Job } from 'kiq/bull';
-import { OnQueueCompleted, OnQueueFailed, Process, Processor } from 'kiq/nestjs/bull';
+import type { Job } from '@vonsteer/kiq/bull';
+import { OnQueueCompleted, OnQueueFailed, Process, Processor } from '@vonsteer/kiq/nestjs/bull';
 import { HttpClient } from './http-client.js';
 
 export const WEBHOOKS = 'webhooks';

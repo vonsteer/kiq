@@ -1,9 +1,9 @@
 import 'reflect-metadata';
 import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { createKiq, memoryBackend } from 'kiq';
-import type { Queue } from 'kiq/bull';
-import { BullModule, getQueueToken } from 'kiq/nestjs/bull';
+import { createKiq, memoryBackend } from '@vonsteer/kiq';
+import type { Queue } from '@vonsteer/kiq/bull';
+import { BullModule, getQueueToken } from '@vonsteer/kiq/nestjs/bull';
 import { HttpClient } from './http-client.js';
 import { WEBHOOKS, WebhookProcessor } from './webhook.processor.js';
 

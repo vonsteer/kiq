@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createKiq, type Kiq } from 'kiq';
+import { createKiq, type Kiq } from '@vonsteer/kiq';
 import { expect, it, vi } from 'vitest';
 import { type Kind, soakBackend } from './soak/backends.ts';
 

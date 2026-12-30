@@ -11,6 +11,8 @@ export function assertNameAndKiq(name: string, opts: { kiq?: Kiq; connection?: u
   if (!name) throw new Error('Queue name must be provided');
   if (name.includes(':')) throw new Error('Queue name cannot contain :');
   if (!opts?.kiq || opts.connection !== undefined) {
-    throw new Error('kiq/bullmq has no connection option, pass { kiq: createKiq({ backend }) } instead');
+    throw new Error(
+      '@vonsteer/kiq/bullmq has no connection option, pass { kiq: createKiq({ backend }) } instead',
+    );
   }
 }

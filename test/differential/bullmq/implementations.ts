@@ -39,7 +39,7 @@ const real: Implementation = {
 
 export function kiqOn(openBackend: BackendOpener): Implementation {
   return {
-    load: async () => trustTaskType<Library>(await import('kiq/bullmq')),
+    load: async () => trustTaskType<Library>(await import('@vonsteer/kiq/bullmq')),
     async open(queue) {
       const { backend, close } = await openBackend(queue);
       return {

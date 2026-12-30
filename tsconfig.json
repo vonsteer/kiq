@@ -20,16 +20,16 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "paths": {
-      "kiq": ["./src/index.ts"],
-      "kiq/postgres": ["./src/backends/postgres/index.ts"],
-      "kiq/redis": ["./src/backends/redis/index.ts"],
-      "kiq/dynamodb": ["./src/backends/dynamodb/index.ts"],
-      "kiq/sqs": ["./src/backends/sqs/index.ts"],
-      "kiq/s3": ["./src/payloads/s3.ts"],
-      "kiq/bull": ["./src/compat/bull/index.ts"],
-      "kiq/bullmq": ["./src/compat/bullmq/index.ts"],
-      "kiq/nestjs/bull": ["./src/compat/nestjs/bull.ts"],
-      "kiq/nestjs/bullmq": ["./src/compat/nestjs/bullmq.ts"]
+      "@vonsteer/kiq": ["./src/index.ts"],
+      "@vonsteer/kiq/postgres": ["./src/backends/postgres/index.ts"],
+      "@vonsteer/kiq/redis": ["./src/backends/redis/index.ts"],
+      "@vonsteer/kiq/dynamodb": ["./src/backends/dynamodb/index.ts"],
+      "@vonsteer/kiq/sqs": ["./src/backends/sqs/index.ts"],
+      "@vonsteer/kiq/s3": ["./src/payloads/s3.ts"],
+      "@vonsteer/kiq/bull": ["./src/compat/bull/index.ts"],
+      "@vonsteer/kiq/bullmq": ["./src/compat/bullmq/index.ts"],
+      "@vonsteer/kiq/nestjs/bull": ["./src/compat/nestjs/bull.ts"],
+      "@vonsteer/kiq/nestjs/bullmq": ["./src/compat/nestjs/bullmq.ts"]
     }
   },
   "include": ["src", "test", "examples"]

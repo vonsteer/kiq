@@ -59,7 +59,7 @@ describe('new Queue', () => {
     ['repeat.limit', { defaultJobOptions: { repeat: { every: 1, limit: 1 } } }],
   ])('refuses %s', (option, options) => {
     const create = () => Reflect.construct(Queue, ['mail', { kiq: testKiq(), ...options }]);
-    expect(create).toThrow(new KiqUnsupportedError({ option, by: 'kiq/bull' }));
+    expect(create).toThrow(new KiqUnsupportedError({ option, by: '@vonsteer/kiq/bull' }));
   });
 
   it('accepts the settings that kiq has no use for', () => {
@@ -157,7 +157,9 @@ describe('add', () => {
     ['repeat.startDate', { repeat: { cron: '* * * * *', startDate: 1 } }],
   ])('refuses %s and adds nothing', async (option, opts) => {
     const { queue } = createQueue();
-    await expect(queue.add({}, opts)).rejects.toThrow(new KiqUnsupportedError({ option, by: 'kiq/bull' }));
+    await expect(queue.add({}, opts)).rejects.toThrow(
+      new KiqUnsupportedError({ option, by: '@vonsteer/kiq/bull' }),
+    );
     await expect(queue.addBulk([{ data: 1 }, { data: 2, opts }])).rejects.toThrow(KiqUnsupportedError);
     expect(await queue.count()).toBe(0);
   });
@@ -501,7 +503,7 @@ describe('attemptsMade and events', () => {
     'duplicated',
   ])('refuses listeners for %s', (event) => {
     const { queue } = createQueue();
-    const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: 'kiq/bull' });
+    const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: '@vonsteer/kiq/bull' });
     for (const method of [queue.on, queue.once, queue.addListener]) {
       expect(() => Reflect.apply(method, queue, [event, () => {}])).toThrow(expected);
     }
@@ -713,7 +715,9 @@ describe('what kiq does not do', () => {
     'toKey',
   ] as const)('queue.%s throws', (method) => {
     const { queue } = createQueue();
-    expect(() => queue[method]()).toThrow(new KiqUnsupportedError({ option: method, by: 'kiq/bull' }));
+    expect(() => queue[method]()).toThrow(
+      new KiqUnsupportedError({ option: method, by: '@vonsteer/kiq/bull' }),
+    );
   });
 
   it.each([
@@ -731,7 +735,7 @@ describe('what kiq does not do', () => {
     'extendLock',
   ] as const)('job.%s throws', async (method) => {
     const job = await createQueue().queue.add({});
-    const expected = new KiqUnsupportedError({ option: `job.${method}`, by: 'kiq/bull' });
+    const expected = new KiqUnsupportedError({ option: `job.${method}`, by: '@vonsteer/kiq/bull' });
     expect(() => job[method]()).toThrow(expected);
   });
 
