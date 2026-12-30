@@ -107,6 +107,8 @@ export function redisBackend(options: RedisBackendOptions): Backend {
 
     remove: ({ queue, id }) => succeeds('remove', queue, [id]),
 
+    runNow: ({ queue, id }) => succeeds('runNow', queue, [id, Date.now(), wakeChannel(queue)]),
+
     async get({ queue, id }) {
       const hash = readList(await run('get', queue, [id, Date.now()]));
       return hash.length > 0 ? decodeHash(hash) : null;

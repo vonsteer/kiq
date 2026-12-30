@@ -7,7 +7,7 @@ Move one queue at a time, with both libraries running side by side.
 kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Search your code for them before you start:
 
 ```sh
-rg -n "\.log\(|lifo|backoffStrategies|global:|\.retry\(|\.promote\(|\.client\b|toKey\(" src
+rg -n "\.log\(|lifo|backoffStrategies|global:|\.client\b|toKey\(" src
 ```
 
 If you use `queue.client` to give jobs back on shutdown, delete that code: `queue.close()` waits for running jobs, and `queue.close(true)` gives them back at once.

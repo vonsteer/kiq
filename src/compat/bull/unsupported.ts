@@ -18,8 +18,6 @@ const QUEUE_METHODS = [
   'parseClientList',
   'removeDebounceKey',
   'removeJobs',
-  'retryJob',
-  'retryJobs',
   'setWorkerName',
   'toKey',
   'whenCurrentJobsFinished',
@@ -32,9 +30,7 @@ const JOB_METHODS = [
   'moveToCompleted',
   'moveToDelayed',
   'moveToFailed',
-  'promote',
   'releaseLock',
-  'retry',
   'takeLock',
 ] as const;
 

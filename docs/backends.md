@@ -7,6 +7,7 @@
 | Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                     | No               |
 | Wait for a result                 | Yes                      | Yes                   | Yes                                     | No               |
 | Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
+| Run a job now                     | Yes                      | Yes                   | Yes                                     | No               |
 | Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
 | `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
 | Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
@@ -73,7 +74,7 @@ SQS carries the jobs. `tracking` also keeps a row per job in DynamoDB, and `exce
 
 ### Choose what to track
 
-A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them.
+A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them and run them again with `handle.runNow()`.
 
 Track the queues where you need any of these, or where a `jobId` must stay unique for longer than 5 minutes. Without tracking, `unschedule` stops a schedule, but the next slot is already queued and still runs once.
 

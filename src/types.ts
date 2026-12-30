@@ -86,6 +86,8 @@ export interface Backend {
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   release(args: { lease: Lease }): Promise<boolean>;
   remove(ref: JobRef): Promise<boolean>;
+  /** Makes a waiting, delayed or failed job due. A failed one starts over with all its attempts. */
+  runNow(ref: JobRef): Promise<boolean>;
   get(ref: JobRef): Promise<JobRecord | null>;
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;

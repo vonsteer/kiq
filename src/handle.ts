@@ -11,6 +11,8 @@ export interface JobHandle<R> {
   result(opts?: { timeout?: number; pollMs?: number }): Promise<R>;
   /** Removes the job if it is waiting or delayed. */
   cancel(): Promise<boolean>;
+  /** Runs a delayed job early, or starts a failed one over with all its attempts. False if it is running, done or gone. */
+  runNow(): Promise<boolean>;
   state(): Promise<JobState | null>;
 }
 
@@ -32,6 +34,7 @@ export function createHandle<R>(args: { backend: Backend; payloads: Payloads; re
     },
 
     cancel: () => backend.remove(ref),
+    runNow: () => backend.runNow(ref),
     state: async () => (await backend.get(ref))?.state ?? null,
   };
 }

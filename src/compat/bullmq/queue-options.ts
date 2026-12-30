@@ -1,4 +1,14 @@
 import type { Kiq } from '../../kiq.js';
+import type { DefaultJobOptions } from './job-options.js';
+
+export interface QueueOptions {
+  kiq: Kiq;
+  defaultJobOptions?: DefaultJobOptions;
+  /** Has no effect. */
+  prefix?: string;
+  /** Has no effect. */
+  skipVersionCheck?: boolean;
+}
 
 /** What a job needs from the queue or worker it came from. */
 export interface JobSource {

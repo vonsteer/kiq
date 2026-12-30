@@ -14,6 +14,7 @@ import { decodeItem, failedItem, finishedFields, isExpired, jobKey, newItem, sho
 import type { Retry } from './mode.js';
 import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
+import { ttlAttribute } from './table.js';
 import { type Change, unlessRejected, updateInput } from './update.js';
 
 type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
@@ -30,8 +31,11 @@ export interface Rows extends Pick<Backend, RowMethod> {
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   addFailed(args: { job: JobRecord; error: string }): Promise<void>;
+  removeFailed(ref: JobRef): Promise<boolean>;
+  runNow(args: JobRef & { version: string }): Promise<JobRecord | null>;
 }
 
+const FINISHED_ATTRIBUTES = ['finishedAt', 'error', 'expiresAtMs', ttlAttribute];
 const STATES: readonly JobState[] = ['waiting', 'delayed', 'active', 'completed', 'failed'];
 
 type Outcome = Parameters<typeof finishedFields>[0]['outcome'];
@@ -64,6 +68,18 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       ConditionExpression: '#token = :token',
       ExpressionAttributeNames: { '#token': 'token' },
       ExpressionAttributeValues: { ':token': token },
+    });
+    return (await unlessRejected(dynamo.send(command))) !== null;
+  }
+
+  async function removeIn(ref: JobRef, states: readonly JobState[]): Promise<boolean> {
+    const values = states.map((state) => [`:${state}`, state]);
+    const command = new DeleteCommand({
+      TableName: table,
+      Key: jobKey(ref),
+      ConditionExpression: `#state IN (${values.map(([name]) => name).join(', ')})`,
+      ExpressionAttributeNames: { '#state': 'state' },
+      ExpressionAttributeValues: Object.fromEntries(values),
     });
     return (await unlessRejected(dynamo.send(command))) !== null;
   }
@@ -176,15 +192,23 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       await dynamo.send(new PutCommand({ TableName: table, Item: failedItem(args) }));
     },
 
-    async remove(ref) {
-      const command = new DeleteCommand({
-        TableName: table,
-        Key: jobKey(ref),
-        ConditionExpression: '#state IN (:waiting, :delayed)',
-        ExpressionAttributeNames: { '#state': 'state' },
-        ExpressionAttributeValues: { ':waiting': 'waiting', ':delayed': 'delayed' },
+    remove: (ref) => removeIn(ref, ['waiting', 'delayed']),
+
+    removeFailed: (ref) => removeIn(ref, ['failed']),
+
+    async runNow({ version, ...ref }) {
+      const row = await read(ref);
+      if (row === undefined || isExpired(row)) return null;
+      const { state } = decodeItem(row);
+      if (state === 'active' || state === 'completed') return null;
+      const due = { state: 'waiting', version, runAt: Date.now() };
+      const changed = await apply({
+        ...{ key: jobKey(ref), expected: { state } },
+        ...(state === 'failed'
+          ? { set: { ...due, attemptsMade: 0, stalledCount: 0 }, remove: FINISHED_ATTRIBUTES }
+          : { set: due }),
       });
-      return (await unlessRejected(dynamo.send(command))) !== null;
+      return changed === undefined ? null : decodeItem(changed);
     },
 
     async get(ref) {

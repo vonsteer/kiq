@@ -36,6 +36,17 @@ export const knownDifferences: KnownDifference[] = [
         : path === 'events' && isDeepStrictEqual(withoutStalled(expected), actual),
   },
   {
+    name: 'a retry by hand starts the attempts over',
+    comparisons: ['bullmq', 'bull'],
+    scenarios: ['retry and promote by hand'],
+    reason:
+      'Bull and BullMQ keep attemptsMade, so the job gets one more attempt, whatever its attempts option says. kiq counts from 0, like resetAttemptsMade in BullMQ, so the job gets all its attempts again.',
+    explains: ({ path, expected, actual }) =>
+      path === 'jobs.failed.attemptsMade'
+        ? Number(expected) - Number(actual) === 2
+        : path === 'events' && isDeepStrictEqual(withoutAttempts(expected), withoutAttempts(actual)),
+  },
+  {
     name: 'a scheduler with every first runs at the next slot',
     comparisons: ['bullmq'],
     scenarios: ['repeat every 500 ms with 2 workers'],
@@ -134,6 +145,10 @@ function onlyStalledMoved({ expected, actual }: Difference): boolean {
 
 function withoutStalled(events: unknown): unknown {
   return Array.isArray(events) ? events.filter((event) => !String(event).startsWith('stalled ')) : events;
+}
+
+function withoutAttempts(events: unknown): unknown {
+  return Array.isArray(events) ? events.map((event) => String(event).replace(/"made":\d/, '')) : events;
 }
 
 function sorted(values: unknown): unknown {

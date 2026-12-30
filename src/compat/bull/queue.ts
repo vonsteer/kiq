@@ -3,6 +3,7 @@ import type { Ctx } from '../../task.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import type { Worker } from '../../worker.js';
 import { addAll } from '../add-all.js';
+import { runAllNow } from '../run-all.js';
 import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { bullBackoffDelay } from './backoff.js';
@@ -109,6 +110,15 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
 
   async getRepeatableCount(): Promise<number> {
     return this.#repeatables.size;
+  }
+
+  retryJob(job: Job<T>): Promise<void> {
+    return job.retry();
+  }
+
+  /** Runs all failed jobs again. `count` has no effect. */
+  retryJobs(_opts?: { count?: number }): Promise<void> {
+    return runAllNow({ kiq: this.kiq, queue: this.name, state: 'failed' });
   }
 
   async isReady(): Promise<this> {

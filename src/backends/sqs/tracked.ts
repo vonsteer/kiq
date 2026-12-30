@@ -60,6 +60,15 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
       return rows.requeue({ lease, version, retry });
     },
 
+    /** Writes the row first. If the message can't be sent, the caller can run the waiting job again. */
+    async runNow({ ref }) {
+      const version = randomUUID();
+      const job = await rows.runNow({ ...ref, version });
+      if (!job) return false;
+      await mail.send({ ...addressOf(job), kind: 'tracked', runAt: job.runAt, dedupeKey: version, version });
+      return true;
+    },
+
     update: (args) => rows.update(args),
     complete: (args) => rows.complete(args),
     fail: (args) => rows.fail(args),

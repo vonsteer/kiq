@@ -90,6 +90,24 @@ export class Job<T = Untyped> {
     if (await this.#handle.state()) throw new Error(`Could not remove job ${this.id}`);
   }
 
+  /** Runs a failed job again, with all its attempts. */
+  async retry(): Promise<void> {
+    const state = await this.#handle.state();
+    if (!state) throw new Error("Couldn't retry job: The job doesn't exist");
+    if (state === 'active') throw new Error("Couldn't retry job: The job is locked");
+    if (state !== 'failed' || !(await this.#handle.runNow())) {
+      throw new Error("Couldn't retry job: The job has been already retried or has not failed");
+    }
+    Object.assign(this, { attemptsMade: 0, failedReason: undefined });
+    Object.assign(this, { finishedOn: undefined, processedOn: undefined });
+  }
+
+  /** Runs a delayed job now. */
+  async promote(): Promise<void> {
+    if ((await this.isDelayed()) && (await this.#handle.runNow())) return;
+    throw new Error(`Job ${this.id} is not in a delayed state`);
+  }
+
   async getState(): Promise<JobStatus | 'stuck'> {
     return (await this.#handle.state()) ?? 'stuck';
   }

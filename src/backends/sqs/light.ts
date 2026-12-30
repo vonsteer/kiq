@@ -43,5 +43,19 @@ export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }
       await rows?.addFailed({ job: lease.job, error });
       return true;
     },
+
+    /** Only failed jobs have a row. The key stops two callers from sending the same failure twice. */
+    async runNow({ ref, rows }) {
+      const failed = await rows.get(ref);
+      if (failed?.state !== 'failed') return false;
+      const { error: _, finishedAt, ...job } = failed;
+      const runAt = Date.now();
+      const dedupeKey = hashOf({ queue: ref.queue, id: JSON.stringify([ref.id, finishedAt]) });
+      await mail.send({
+        ...{ ...addressOf(job), kind: 'light', runAt, dedupeKey },
+        job: { ...job, runAt, state: 'waiting', attemptsMade: 0, stalledCount: 0 },
+      });
+      return rows.removeFailed(ref);
+    },
   };
 }

@@ -208,6 +208,24 @@ describe('a light queue', () => {
     expect(await alone.pausedQueues()).toEqual([]);
   });
 
+  it('runs a failed job of the table again, and only once', async () => {
+    const queue = await makeQueue();
+    const backend = open({ tracking: { ...setup.options.tracking, except: [queue] } });
+    const job = newJob({ queue, data: 'a', opts: { attempts: 2 } });
+    await backend.add(job);
+    expect(await backend.runNow(job)).toBe(false);
+    await backend.fail({ lease: await claimOne({ backend, queue }), error: 'boom' });
+    const both = await Promise.all([backend.runNow(job), backend.runNow(job)]);
+    expect(both.toSorted()).toEqual([false, true]);
+    expect(await backend.list({ queue, state: 'failed', limit: 1 })).toEqual([]);
+    const lease = await claimOne({ backend, queue });
+    expect(lease.job).toMatchObject({ data: 'a', attemptsMade: 1, stalledCount: 0 });
+    expect(lease.job).not.toHaveProperty('lastError');
+    await backend.complete({ lease, result: 1 });
+    expect(await jobsIn(queue)).toBe(0);
+    await expect(openLight().runNow(job)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+  });
+
   it('puts jobs that are added together in one request', async () => {
     const queue = await makeQueue();
     const { client, count } = spyOnSqs();
@@ -302,6 +320,34 @@ describe('a tracked queue', () => {
     expect(await backend.add(job)).toEqual({ id: 'x', created: true });
     expect(await backend.add(job)).toEqual({ id: 'x', created: false });
     expect(count('SendMessageBatchCommand')).toBe(1);
+  });
+
+  it('sends a job again when its message did not get through the first time', async () => {
+    const queue = await makeQueue();
+    let sends = 0;
+    const sqs = spyOnSqs(({ command }) => command.startsWith('SendMessage') && ++sends === 2);
+    const backend = open({ client: sqs.client });
+    const job = newJob({ queue, opts: { delay: 60_000 } });
+    await backend.add(job);
+    await expect(backend.runNow(job)).rejects.toThrow('failed');
+    expect(await backend.runNow(job)).toBe(true);
+    const lease = await claimOne({ backend, queue });
+    expect(lease.job.id).toBe(job.id);
+    await backend.complete({ lease, result: 1 });
+  });
+
+  it('runs a failed job again once when several callers ask', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const job = newJob({ queue });
+    await backend.add(job);
+    await backend.fail({ lease: await claimOne({ backend, queue }), error: 'boom' });
+    const answers = await Promise.all([1, 2, 3].map(() => backend.runNow(job)));
+    expect(answers).toContain(true);
+    await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 });
+    await expect
+      .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)])
+      .toEqual([[], 0]);
   });
 
   it('waits for the row of a job whose message came first', async () => {

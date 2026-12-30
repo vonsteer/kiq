@@ -9,7 +9,8 @@ export type {
   KeepJobs,
 } from './job-options.js';
 export type { JobState, JobType } from './job-state.js';
-export { Queue, type QueueOptions } from './queue.js';
+export { Queue } from './queue.js';
+export type { QueueOptions } from './queue-options.js';
 export type {
   JobSchedulerTemplate,
   JobSchedulerTemplateOptions,
