@@ -95,15 +95,125 @@ sqsBackend({
 
 ### Create the queues and the table
 
+kiq never creates queues or tables, and doesn't need the permission to. Create them with Terraform, CDK or the AWS console, and pass their URLs to `sqsBackend`. They can have any name.
+
+|                       | Jobs queues                       | Delays queue  |
+| --------------------- | --------------------------------- | ------------- |
+| Type                  | FIFO, so the name ends in `.fifo` | Standard      |
+| Maximum message size  | 1 MiB                             | 1 MiB         |
+| Message retention     | 14 days                           | 14 days       |
+| Deduplication scope   | Message group                     | Doesn't apply |
+| FIFO throughput limit | Per message group ID              | Doesn't apply |
+| Dead-letter queue     | None                              | None          |
+| Visibility timeout    | Any, kiq sets it on each receive  | Any           |
+| Receive wait time     | Any, kiq sets it on each receive  | Any           |
+
+Set the size and the retention yourself. Terraform defaults to 256 KiB and 4 days, so big payloads would be refused and jobs could be lost early.
+
+The table is only for `tracking`. It has a string partition key `pk`, a string sort key `sk`, TTL on `expiresAt`, and no indexes.
+
+#### With Terraform
+
+```hcl
+resource "aws_sqs_queue" "jobs" {
+  for_each = toset(["emails", "webhooks"])
+
+  name                      = "${each.key}.fifo"
+  fifo_queue                = true
+  deduplication_scope       = "messageGroup"
+  fifo_throughput_limit     = "perMessageGroupId"
+  max_message_size          = 1048576
+  message_retention_seconds = 1209600
+}
+
+resource "aws_sqs_queue" "delays" {
+  name                      = "kiq-delays"
+  max_message_size          = 1048576
+  message_retention_seconds = 1209600
+}
+
+resource "aws_dynamodb_table" "jobs" {
+  name         = "jobs"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
+}
+
+data "aws_iam_policy_document" "worker" {
+  statement {
+    actions = [
+      "sqs:SendMessage",
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:ChangeMessageVisibility",
+    ]
+    resources = concat([aws_sqs_queue.delays.arn], [for queue in aws_sqs_queue.jobs : queue.arn])
+  }
+
+  statement {
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:Query",
+    ]
+    resources = [aws_dynamodb_table.jobs.arn]
+  }
+}
+
+output "container_environment" {
+  value = {
+    JOBS_URLS  = jsonencode({ for name, queue in aws_sqs_queue.jobs : name => queue.url })
+    DELAYS_URL = aws_sqs_queue.delays.url
+    JOBS_TABLE = aws_dynamodb_table.jobs.name
+  }
+}
+```
+
+Give the output to your container as environment variables, and read them in the app:
+
+```ts
+const { JOBS_URLS = '{}', DELAYS_URL = '', JOBS_TABLE = '' } = process.env;
+const urls = new Map<string, string>(Object.entries(JSON.parse(JOBS_URLS)));
+
+function jobsUrl(queue: string): string {
+  const url = urls.get(queue);
+  if (!url) throw new Error(`no SQS queue for ${queue}`);
+  return url;
+}
+
+sqsBackend({ client: sqs, jobsUrl, delaysUrl: DELAYS_URL, tracking: { client: dynamo, table: JOBS_TABLE } });
+```
+
+A queue with [priorities](#priorities) needs one entry per level, such as `emails` and `emails-1`.
+
+#### In tests and local development
+
+An emulator starts empty, so create the queues and the table from code there:
+
 ```ts
 import { CreateTableCommand, UpdateTimeToLiveCommand } from '@aws-sdk/client-dynamodb';
 import { CreateQueueCommand } from '@aws-sdk/client-sqs';
 import { jobsQueueAttributes, tableDefinition, ttlAttribute } from '@vonsteer/kiq/sqs';
 
 await sqs.send(new CreateQueueCommand({ QueueName: 'emails.fifo', Attributes: jobsQueueAttributes }));
-await sqs.send(
-  new CreateQueueCommand({ QueueName: 'kiq-delays', Attributes: { MessageRetentionPeriod: '1209600' } }),
-);
+await sqs.send(new CreateQueueCommand({ QueueName: 'kiq-delays' }));
 
 await dynamo.send(new CreateTableCommand(tableDefinition('jobs')));
 await dynamo.send(
@@ -114,7 +224,7 @@ await dynamo.send(
 );
 ```
 
-In production, create the same queues and table with Terraform or CDK.
+#### Good to know
 
 - The queues from `jobsUrl` are FIFO queues, with high throughput on. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
 - `delaysUrl` is one standard queue for the delayed jobs and retries of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
