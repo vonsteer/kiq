@@ -47,7 +47,10 @@ export default defineConfig({
         ...shared,
         test: { name: 'diff', include: ['test/differential/**/*.diff.test.ts'], testTimeout: 60_000 },
       },
-      { ...shared, test: { name: 'soak', include: ['test/soak.test.ts'], testTimeout: 300_000, fileParallelism: false } },
+      {
+        ...shared,
+        test: { name: 'soak', include: ['test/soak.test.ts'], testTimeout: 300_000, fileParallelism: false },
+      },
     ],
   },
 });
