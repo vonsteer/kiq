@@ -196,12 +196,12 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   }
 
   #startWorker(concurrency: number): Promise<void> {
-    const { lockDuration, maxStalledCount = 1 } = this.#settings;
+    const { lockDuration, maxStalledCount = 1, backoffStrategies } = this.#settings;
     const worker = this.kiq.worker({
       queues: [this.name],
       concurrency,
       maxStalledCount,
-      backoffDelay: bullBackoffDelay,
+      backoffDelay: bullBackoffDelay(backoffStrategies),
       ...(lockDuration ? { leaseMs: lockDuration } : {}),
       handler: (_, ctx) => {
         useBullTimeoutError({ signal: ctx.signal, timeoutMs: ctx.job.opts.timeoutMs });

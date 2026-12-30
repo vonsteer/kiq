@@ -1,5 +1,6 @@
 export { UnrecoverableError } from '../../errors.js';
 export type { Untyped } from '../untyped.js';
+export type { AdvancedOptions, BackoffStrategy } from './backoff-strategy.js';
 export { Job } from './job.js';
 export type {
   BackoffOptions,

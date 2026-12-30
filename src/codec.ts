@@ -1,5 +1,13 @@
 import { KiqCorruptJobError } from './errors.js';
-import type { Backoff, JobOptions, JobProgress, JobRecord, JobStatus, NewJob } from './types.js';
+import type {
+  Backoff,
+  CustomBackoff,
+  JobOptions,
+  JobProgress,
+  JobRecord,
+  JobStatus,
+  NewJob,
+} from './types.js';
 
 type Fields = Record<string, unknown>;
 
@@ -132,7 +140,15 @@ function decodeOptions(value: unknown): JobOptions {
 function decodeBackoff(value: unknown): Backoff {
   const fields = readObject(value, 'backoff');
   const type = readString(fields, 'type');
+  if (type === 'custom') return decodeCustomBackoff(fields);
   if (type !== 'fixed' && type !== 'exponential') throw new KiqCorruptJobError(`unknown backoff ${type}`);
   const jitter = isMissing(fields, 'jitter') ? {} : { jitter: readNumber(fields, 'jitter') };
   return { type, delay: readNumber(fields, 'delay'), ...jitter };
+}
+
+function decodeCustomBackoff(fields: Record<string, unknown>): CustomBackoff {
+  const backoff: CustomBackoff = { type: 'custom', name: readString(fields, 'name') };
+  if (!isMissing(fields, 'delay')) backoff.delay = readNumber(fields, 'delay');
+  if (!isMissing(fields, 'options')) backoff.options = fields['options'];
+  return backoff;
 }

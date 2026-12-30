@@ -40,6 +40,11 @@ class LeaseEndedError extends Error {
 /** Runs the handler while keeping the lease alive, and says what should happen to the job. */
 export async function runJob(args: RunJobArgs): Promise<Outcome> {
   const { lease, payloads } = args;
+  let { job } = lease;
+  const onActive = (loaded: JobRecord): void => {
+    job = loaded;
+    args.onActive(loaded);
+  };
   const controller = new AbortController();
   let isDiscarded = false;
   const discard = (): void => {
@@ -48,7 +53,7 @@ export async function runJob(args: RunJobArgs): Promise<Outcome> {
   const stopWatching = watchLease(args, controller);
   try {
     const result = await Promise.race([
-      runHandler({ ...args, discard, signal: controller.signal }),
+      runHandler({ ...args, onActive, discard, signal: controller.signal }),
       rejectOnAbort(controller.signal),
     ]);
     const usedBytes = jsonBytes([lease.job.data, lease.job.progress]);
@@ -56,7 +61,7 @@ export async function runJob(args: RunJobArgs): Promise<Outcome> {
     return { kind: 'completed', stored, result };
   } catch (error) {
     const thrown = controller.signal.aborted ? controller.signal.reason : error;
-    return outcomeOf({ ...args, thrown, isDiscarded });
+    return await outcomeOf({ ...args, job, thrown, isDiscarded });
   } finally {
     stopWatching();
   }
@@ -100,14 +105,32 @@ function rejectOnAbort(signal: AbortSignal): Promise<never> {
   });
 }
 
-function outcomeOf(args: RunJobArgs & { thrown: unknown; isDiscarded: boolean }): Outcome {
-  const { thrown, isDiscarded, lease, attempt, backoffDelay } = args;
+async function outcomeOf(
+  args: RunJobArgs & { job: JobRecord; thrown: unknown; isDiscarded: boolean },
+): Promise<Outcome> {
+  const { thrown, isDiscarded, lease, attempt } = args;
   if (thrown instanceof LeaseEndedError) return { kind: thrown.kind };
   const error = toError(thrown);
-  const { attempts = 1, backoff } = lease.job.opts;
+  const { attempts = 1 } = lease.job.opts;
   if (isDiscarded || isFinal(error) || attempt >= attempts) return { kind: 'failed', error };
-  const delay = backoffDelay({ attempt, backoff });
-  return { kind: 'retry', error, runAt: Date.now() + withJitter({ delay, jitter: backoff?.jitter }) };
+  return retryOrFail({ ...args, error });
+}
+
+async function retryOrFail(
+  args: Pick<RunJobArgs, 'attempt' | 'backoffDelay'> & { job: JobRecord; error: Error },
+): Promise<Outcome> {
+  const { attempt, job, error } = args;
+  const { backoff } = job.opts;
+  try {
+    const delay = await args.backoffDelay({ attempt, backoff, error, job });
+    if (delay === -1) return { kind: 'failed', error };
+    if (!Number.isFinite(delay)) throw new TypeError(`the backoff function returned ${delay}`);
+    const wait = withJitter({ delay: Math.max(delay, 0), jitter: backoff?.jitter });
+    return { kind: 'retry', error, runAt: Date.now() + wait };
+  } catch (thrown) {
+    const reason = `${error.message} (not retried: ${toError(thrown).message})`;
+    return { kind: 'failed', error: new Error(reason, { cause: error }) };
+  }
 }
 
 function isFinal(error: Error): boolean {

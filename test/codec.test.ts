@@ -22,6 +22,14 @@ it('reads a job whose optional fields are null or missing', () => {
 });
 
 it.each([
+  { type: 'custom', name: 'bank' },
+  { type: 'custom', name: 'bank', delay: 5, options: { slow: true } },
+])('reads the custom backoff %j', (backoff) => {
+  const job = { ...stored, opts: { backoff } };
+  expect(decodeJob(job)).toEqual(job);
+});
+
+it.each([
   ['job is not an object', []],
   ['data is missing', { ...stored, data: undefined }],
   ['name is not a string', { ...stored, name: 5 }],
@@ -29,6 +37,7 @@ it.each([
   ['runAt is not a number', { ...stored, runAt: Number.NaN }],
   ['unknown state lost', { ...stored, state: 'lost' }],
   ['unknown backoff random', { ...stored, opts: { backoff: { type: 'random', delay: 1 } } }],
+  ['name is not a string', { ...stored, opts: { backoff: { type: 'custom' } } }],
 ])('refuses a job when %s', (reason, job) => {
   expect(() => decodeJob(job)).toThrow(KiqCorruptJobError);
   expect(() => decodeJob(job)).toThrow(reason);

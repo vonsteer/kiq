@@ -1,4 +1,5 @@
 import type { Backoff, JobOptions as KiqJobOptions } from '../../types.js';
+import { fromKiqBackoff, isBuiltIn, toCustomBackoff } from '../custom-backoff.js';
 import { fromKeepMs, KEEP_KEYS, type KeepJobs, toKeepMs } from '../keep-jobs.js';
 import type { BackoffOptions, JobOptions, QueueOptions } from './types.js';
 import { assertKnownKeys, unsupported } from './unsupported.js';
@@ -20,6 +21,7 @@ const QUEUE_KEYS = ['kiq', 'limiter', 'defaultJobOptions', 'settings', 'prefix']
 const SETTINGS_KEYS = [
   'lockDuration',
   'maxStalledCount',
+  'backoffStrategies',
   'lockRenewTime',
   'stalledInterval',
   'guardInterval',
@@ -65,7 +67,7 @@ export function toBullOptions(opts: KiqJobOptions): JobOptions {
   return {
     attempts: opts.attempts ?? 1,
     delay: opts.delay ?? 0,
-    backoff: opts.backoff,
+    backoff: opts.backoff && fromKiqBackoff(opts.backoff),
     jobId: opts.jobId,
     priority: opts.priority === NO_PRIORITY ? undefined : opts.priority,
     timeout: opts.timeoutMs,
@@ -89,10 +91,12 @@ function toKiqPriority(value: number | undefined): number {
 
 function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   if (typeof backoff !== 'object') return { type: 'fixed', delay: toNumber('backoff', backoff) };
-  assertKnownKeys({ options: backoff, known: ['type', 'delay'], prefix: 'backoff.' });
-  const { type, delay = 0 } = backoff;
-  if (type !== 'fixed' && type !== 'exponential') throw unsupported(`backoff.type ${type}`);
-  return { type, delay: toNumber('backoff.delay', delay) };
+  const { type, options } = backoff;
+  const delay = toNumber('backoff.delay', backoff.delay ?? 0);
+  if (!type || typeof type !== 'string') throw unsupported(`backoff.type ${type}`);
+  const known = isBuiltIn(type) ? ['type', 'delay'] : ['type', 'delay', 'options'];
+  assertKnownKeys({ options: backoff, known, prefix: 'backoff.' });
+  return isBuiltIn(type) ? { type, delay } : toCustomBackoff({ type, delay, options });
 }
 
 function toCheckedKeepMs(name: string, keep: boolean | number | KeepJobs | undefined): number | undefined {

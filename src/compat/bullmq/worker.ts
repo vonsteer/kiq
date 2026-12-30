@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { backoffDelay } from '../../backoff.js';
 import { trustTaskType } from '../../codec.js';
 import type { Kiq } from '../../kiq.js';
 import { toError } from '../../run-job.js';
@@ -8,6 +7,7 @@ import type { JobRecord } from '../../types.js';
 import type { Worker as KiqWorker } from '../../worker.js';
 import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
+import { type AdvancedOptions, applyBackoff } from './backoff-strategy.js';
 import { type Job, jobFromRecord } from './job.js';
 import { assertNameAndKiq } from './queue-options.js';
 import { assertSupportedKeys, type RefusingEmitter, refusingEmitter, unsupported } from './unsupported.js';
@@ -38,6 +38,7 @@ export interface WorkerOptions {
   lockDuration?: number;
   maxStalledCount?: number;
   autorun?: boolean;
+  settings?: AdvancedOptions;
   /** Has no effect, like every option below. */
   stalledInterval?: number;
   drainDelay?: number;
@@ -70,6 +71,7 @@ const SUPPORTED: readonly (keyof WorkerOptions | 'connection')[] = [
   'lockDuration',
   'maxStalledCount',
   'autorun',
+  'settings',
   'stalledInterval',
   'drainDelay',
   'lockRenewTime',
@@ -119,6 +121,7 @@ export class Worker<
     super();
     assertNameAndKiq(name, opts);
     assertSupportedKeys({ given: opts, supported: SUPPORTED });
+    assertSupportedKeys({ given: opts.settings ?? {}, supported: ['backoffStrategy'], path: 'settings.' });
     assertProcessor(processor);
     const { concurrency = 1, lockDuration = 30_000, maxStalledCount = 1, autorun = true } = opts;
     assertLimits({ concurrency, maxStalledCount });
@@ -132,6 +135,8 @@ export class Worker<
       leaseMs: lockDuration,
       maxStalledCount,
       handler: (_, ctx) => this.#process(ctx),
+      backoffDelay: (failed) =>
+        applyBackoff(failed, { job: this.#jobOf(failed.job), strategy: opts.settings?.backoffStrategy }),
     });
     this.#forwardEvents();
     if (autorun) void this.run();
@@ -214,7 +219,7 @@ export class Worker<
   #forwardEvents(): void {
     this.#worker.on('active', (record) => this.#onActive(record));
     this.#worker.on('completed', (record, result) => this.#onCompleted(record, result));
-    this.#worker.on('retrying', (record, error) => this.#onRetrying(record, error));
+    this.#worker.on('retrying', (record, error) => this.#emitFailed(this.#jobOf(record), error));
     this.#worker.on('failed', (record, error) => this.#onFailed(record, error));
     this.#worker.on('progress', (record, progress) =>
       this.#safely(() => this.emit('progress', this.#jobOf(record), progress)),
@@ -234,12 +239,6 @@ export class Worker<
     job.finishedOn = Date.now();
     job.returnvalue = trustTaskType<ReturnType>(value || undefined);
     this.#safely(() => this.emit('completed', job, result, 'active'));
-  }
-
-  #onRetrying(record: JobRecord, error: Error): void {
-    const job = this.#jobOf(record);
-    job.delay = backoffDelay({ attempt: job.attemptsMade + 1, backoff: record.opts.backoff });
-    this.#emitFailed(job, error);
   }
 
   #onFailed(record: JobRecord, error: Error): void {

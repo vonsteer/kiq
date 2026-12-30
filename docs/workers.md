@@ -11,6 +11,7 @@ await worker.start();
 | `queues`          | Every queue that has a task | Which queues to work on                                 |
 | `leaseMs`         | 30,000                      | How long a job stays taken if this process dies         |
 | `maxStalledCount` | None                        | See [When a worker dies](retries.md#when-a-worker-dies) |
+| `backoffDelay`    | `fixed` and `exponential`   | See [Your own backoff](retries.md#your-own-backoff)     |
 
 You can run as many worker processes as you like. Each job goes to one of them.
 

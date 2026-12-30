@@ -1,4 +1,5 @@
 export { type MemoryBackendOptions, memoryBackend } from './backends/memory.js';
+export type { BackoffDelay, FailedAttempt } from './backoff.js';
 export * from './errors.js';
 export type { JobHandle } from './handle.js';
 export { createKiq, type Kiq, type KiqOptions, type RateLimit } from './kiq.js';

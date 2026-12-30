@@ -1,5 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
+import {
+  type BackoffDelay,
+  backoffDelay as builtInBackoffDelay,
+  type FailedAttempt,
+} from '../src/backoff.js';
 import { UnrecoverableError } from '../src/errors.js';
 import type { Handler } from '../src/task.js';
 import type { Backend, PayloadStore } from '../src/types.js';
@@ -604,4 +609,64 @@ it('gives a discarded job no other attempt', async () => {
   await advance(1_000);
   expect(await kiq.get(handle)).toMatchObject({ state: 'failed', error: 'boom', attemptsMade: 1 });
   await worker.close();
+});
+
+describe('a custom backoff function', () => {
+  const run = async (backoffDelay: BackoffDelay, attempts = 3) => {
+    const kiq = testKiq();
+    const startedAt: number[] = [];
+    const opts = { attempts, backoff: { type: 'custom', name: 'bank', options: { slow: true } } } as const;
+    const task = kiq.task('t', opts, async (data: { url: string }) => {
+      startedAt.push(Date.now() - 1_700_000_000_000);
+      throw new Error(`no answer from ${data.url}`);
+    });
+    const handle = await task.kiq({ url: 'bank.example' });
+    const worker = kiq.worker({ concurrency: 1, backoffDelay });
+    await worker.start();
+    await advance(20_000);
+    await worker.close();
+    return { startedAt, job: await kiq.get(handle) };
+  };
+
+  it('gets the error, the job and its options, and may be async', async () => {
+    const seen: FailedAttempt[] = [];
+    const { startedAt } = await run(async (failed) => {
+      seen.push(failed);
+      return failed.attempt * 1_000;
+    });
+    expect(startedAt).toEqual([0, 1_000, 3_000]);
+    expect(seen).toMatchObject([
+      {
+        attempt: 1,
+        backoff: { type: 'custom', name: 'bank', options: { slow: true } },
+        error: new Error('no answer from bank.example'),
+        job: { name: 't', data: { url: 'bank.example' } },
+      },
+      { attempt: 2 },
+    ]);
+  });
+
+  it('fails the job when it returns -1', async () => {
+    const { startedAt, job } = await run(() => -1);
+    expect(startedAt).toEqual([0]);
+    expect(job).toMatchObject({ state: 'failed', error: 'no answer from bank.example' });
+  });
+
+  it('retries at once when the wait is already over', async () => {
+    const { startedAt } = await run(() => -500);
+    expect(startedAt).toEqual([0, 0, 0]);
+  });
+
+  it.each<[string, BackoffDelay]>([
+    ['the backoff function returned NaN', () => Number.NaN],
+    ['no such rule', () => Promise.reject(new Error('no such rule'))],
+    ['this worker has no function for the backoff bank', builtInBackoffDelay],
+  ])('fails the job when it breaks: %s', async (reason, backoffDelay) => {
+    const { startedAt, job } = await run(backoffDelay);
+    expect(startedAt).toEqual([0]);
+    expect(job).toMatchObject({
+      state: 'failed',
+      error: `no answer from bank.example (not retried: ${reason})`,
+    });
+  });
 });

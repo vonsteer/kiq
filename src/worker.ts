@@ -18,7 +18,7 @@ export interface WorkerOptions {
   maxStalledCount?: number;
   /** Runs every job on these queues, in place of the registered tasks. */
   handler?: Handler<unknown, unknown>;
-  /** Replaces the way kiq turns `backoff` into a wait. */
+  /** Decides how long to wait before each retry, in place of the `fixed` and `exponential` rules. */
   backoffDelay?: BackoffDelay;
 }
 

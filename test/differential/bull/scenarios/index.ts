@@ -1,5 +1,6 @@
 import type { Scenario } from '../run-scenario.js';
 import { concurrency } from './concurrency.js';
+import { customBackoff } from './custom-backoff.js';
 import { dedupe } from './dedupe.js';
 import { delayed } from './delayed.js';
 import { exponentialBackoff } from './exponential-backoff.js';
@@ -29,6 +30,7 @@ export const scenarios: Scenario[] = [
   removeOnComplete,
   fixedBackoff,
   exponentialBackoff,
+  customBackoff,
   finalFailure,
   progress,
   pause,

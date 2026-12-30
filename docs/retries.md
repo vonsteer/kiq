@@ -18,6 +18,33 @@ const callPartner = kiq.task(
 - `exponential` waits 1, 2, 4, 8, ... times `delay`.
 - `jitter` takes a random share off each wait, here up to half. Jobs that failed together then don't retry together.
 
+## Your own backoff
+
+Give the worker a `backoffDelay` function to decide the wait yourself. This one follows the `Retry-After` header of a partner:
+
+```ts
+class RateLimited extends Error {
+  constructor(readonly retryAfterMs: number) {
+    super('rate limited');
+  }
+}
+
+const worker = kiq.worker({
+  concurrency: 10,
+  backoffDelay: ({ attempt, error, job }) => {
+    if (error instanceof RateLimited) return error.retryAfterMs;
+    if (job.name === 'send-code' && attempt === 2) return -1;
+    return 1_000 * attempt;
+  },
+});
+```
+
+- It returns milliseconds, or a promise of them. `-1` fails the job without another attempt.
+- It runs for every failed attempt that has another one left, and replaces `fixed` and `exponential`. `jitter` still applies.
+- If it throws, the job fails.
+
+To pick a rule per job, send `backoff: { type: 'custom', name: 'slow-partner' }` and read `backoff.name` in the function. Deploy the workers before you send such jobs: kiq 0.3 and older can't read them.
+
 ## Time limits
 
 ```ts
