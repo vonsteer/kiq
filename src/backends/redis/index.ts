@@ -1,20 +1,35 @@
 import { randomUUID } from 'node:crypto';
+import { createBell } from '../../bell.js';
 import { skipCorrupt } from '../../codec.js';
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
 import { decodeHash, readList } from './decode.js';
 import { type QueueScript, queueScripts, type RedisClient, rateLimitScript, runScript } from './scripts.js';
+import { redisWakeUp } from './wake-up.js';
 
 export interface RedisBackendOptions {
   client: RedisClient;
   /** Starts every key. `kiq` if left out. */
   prefix?: string;
+  /** Whether a new job wakes idle workers. This opens a second connection. `true` if left out. */
+  wakeUp?: boolean;
 }
 
 type Ending = { state: 'completed'; result: unknown } | { state: 'failed'; error: string };
 
 /** Keeps jobs in Redis or Valkey, on one server or a cluster. */
-export function redisBackend({ client, prefix = 'kiq' }: RedisBackendOptions): Backend {
+export function redisBackend(options: RedisBackendOptions): Backend {
+  const { client, prefix = 'kiq' } = options;
+  const { watch } = options.wakeUp === false ? createBell() : redisWakeUp({ client, channelOf: channelName });
+
+  function channelName(queue: string): string {
+    return `${prefix}:${hashTag(queue)}:wake`;
+  }
+
+  function wakeChannel(queue: string): string {
+    return options.wakeUp === false ? '' : channelName(queue);
+  }
+
   function run(name: QueueScript, queue: string, values: (string | number)[]): Promise<unknown> {
     return runScript({ client, script: queueScripts[name], key: `${prefix}:${hashTag(queue)}:`, values });
   }
@@ -64,7 +79,8 @@ export function redisBackend({ client, prefix = 'kiq' }: RedisBackendOptions): B
 
     async add(job) {
       const { id, queue, runAt, createdAt, opts } = job;
-      const values = [id, JSON.stringify(job), runAt, createdAt, opts.priority ?? 0, Date.now()];
+      const order = [runAt, createdAt, opts.priority ?? 0, Date.now()];
+      const values = [id, JSON.stringify(job), ...order, wakeChannel(queue)];
       return { id, created: await succeeds('add', queue, values) };
     },
 
@@ -77,12 +93,13 @@ export function redisBackend({ client, prefix = 'kiq' }: RedisBackendOptions): B
       finish({ ref: job, token, opts: job.opts, ending: { state: 'completed', result } }),
 
     retry: ({ lease: { job, token }, error, runAt }) =>
-      succeeds('retry', job.queue, [job.id, token, runAt, error]),
+      succeeds('retry', job.queue, [job.id, token, runAt, error, wakeChannel(job.queue)]),
 
     fail: ({ lease: { job, token }, error }) =>
       finish({ ref: job, token, opts: job.opts, ending: { state: 'failed', error } }),
 
-    release: ({ lease: { job, token } }) => succeeds('release', job.queue, [job.id, token]),
+    release: ({ lease: { job, token } }) =>
+      succeeds('release', job.queue, [job.id, token, wakeChannel(job.queue)]),
 
     remove: ({ queue, id }) => succeeds('remove', queue, [id]),
 
@@ -107,6 +124,12 @@ export function redisBackend({ client, prefix = 'kiq' }: RedisBackendOptions): B
       const limitKey = `${prefix}:limit:${hashTag(key)}`;
       return Number(await runScript({ client, script: rateLimitScript, key: limitKey, values }));
     },
+
+    async nextRunAt({ queue }) {
+      return Number((await run('nextRunAt', queue, [])) ?? Number.POSITIVE_INFINITY);
+    },
+
+    watch,
 
     async close() {},
   };

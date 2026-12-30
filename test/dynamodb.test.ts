@@ -171,3 +171,22 @@ it('rejects when the table does not exist', async () => {
   const lost = dynamoBackend({ client, table: 'missing' });
   await expect(lost.add(newJob({ queue: 'q' }))).rejects.toThrow('not found');
 });
+
+it('keeps the jobs it claimed when another claim fails, and rejects when all fail', async () => {
+  const flaky = new DynamoDBClient(aws);
+  flaky.middlewareStack.add(
+    (next) => async (args) => {
+      const request = JSON.stringify(args.input);
+      if (request.includes('UpdateExpression') && request.includes('bad')) throw new Error('throttled');
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  const queue = `q-${randomUUID()}`;
+  const claim = () => dynamoBackend({ client: flaky, table }).claim({ queue, max: 2, leaseMs: 30_000 });
+  await backend.add(newJob({ queue, id: 'bad' }));
+  await backend.add(newJob({ queue, id: 'good' }));
+  expect(await claim()).toMatchObject([{ job: { id: 'good' } }]);
+  await expect(claim()).rejects.toThrow('throttled');
+  flaky.destroy();
+});

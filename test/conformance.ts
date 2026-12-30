@@ -5,6 +5,8 @@ import type { Backend, JobOptions, JobRef, Lease, NewJob } from '../src/types.js
 
 export interface ConformanceSetup {
   backend: Backend;
+  /** Another connection to the same jobs, to add them from. `backend` if left out. */
+  otherProcess?: Backend;
   /** Overwrites the stored `opts` of a job with something the decoder must reject. */
   corrupt(ref: JobRef): Promise<void>;
   /** For backends where a queue has to exist before the first `add`. */
@@ -331,6 +333,52 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       const lease = await claimOne({ backend, queue });
       expect(lease.job.data === data).toBe(true);
     }, 60_000);
+
+    it('16b. tells when the next job may start', async () => {
+      const queue = await makeQueue();
+      const later = newJob({ queue, opts: { delay: 60_000 } });
+      const sooner = newJob({ queue, opts: { delay: 30_000, priority: 5 } });
+      const waiting = newJob({ queue, opts: { priority: 9 } });
+      expect(await backend.nextRunAt({ queue })).toBe(Number.POSITIVE_INFINITY);
+      await backend.add(later);
+      expect(await backend.nextRunAt({ queue })).toBe(later.runAt);
+      await backend.add(sooner);
+      expect(await backend.nextRunAt({ queue })).toBe(sooner.runAt);
+      await backend.add(waiting);
+      expect(await backend.nextRunAt({ queue })).toBeLessThanOrEqual(Date.now());
+      await claimOne({ backend, queue });
+      expect(await backend.nextRunAt({ queue })).toBe(sooner.runAt);
+    });
+
+    it('16c. wakes a worker for a job that is added, given back or retried', async () => {
+      const queue = await makeQueue();
+      const other = setup.otherProcess ?? backend;
+      const watcher = backend.watch({ queue });
+      const wait = (ms: number, signal = new AbortController().signal) =>
+        watcher.wait({ max: 1, ms, signal });
+      const untilQuiet = () => expect.poll(() => wait(1_000), { timeout: DEADLINE }).toBe(false);
+
+      const forAdd = wait(5_000);
+      await other.add(newJob({ queue }));
+      expect(await forAdd).toBe(true);
+      await untilQuiet();
+
+      const forRelease = wait(5_000);
+      await other.release({ lease: await claimOne({ backend: other, queue }) });
+      expect(await forRelease).toBe(true);
+      await untilQuiet();
+
+      const lease = await claimOne({ backend: other, queue });
+      await other.retry({ lease, error: 'x', runAt: Date.now() });
+      expect(await wait(5_000)).toBe(true);
+      await untilQuiet();
+
+      const closing = new AbortController();
+      const aborted = wait(5_000, closing.signal);
+      closing.abort();
+      expect(await aborted).toBe(false);
+      await watcher.close();
+    });
 
     it('17. rejects a corrupted record', async () => {
       const queue = await makeQueue();

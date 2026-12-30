@@ -68,3 +68,9 @@ local function heldMember(id, token)
   local held = redis.call('HMGET', jobKey(id), 'token', 'member')
   return held[1] == token and held[2]
 end
+
+local function wake(channel)
+  if channel ~= '' then
+    redis.pcall('PUBLISH', channel, '')
+  end
+end

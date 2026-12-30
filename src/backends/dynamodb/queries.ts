@@ -4,10 +4,10 @@ import {
   paginateQuery,
   type QueryCommandInput,
 } from '@aws-sdk/lib-dynamodb';
-import { readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
+import { readObject, readString, skipCorrupt } from '../../codec.js';
 import type { Backend, JobRecord, JobRef, JobState } from '../../types.js';
 import { decodeItem, isExpired } from './item.js';
-import { firstDueKeyAfter, jobKey, pendingKey, stateKey } from './keys.js';
+import { firstDueKeyAfter, jobKey, pendingKey, runAtOf, stateKey } from './keys.js';
 import { take } from './take.js';
 
 export interface Candidate {
@@ -16,12 +16,8 @@ export interface Candidate {
   stalled: boolean;
 }
 
-export interface OpenJob extends Candidate {
-  availableAt: number;
-}
-
 export interface JobQueries extends Pick<Backend, 'get' | 'list' | 'counts'> {
-  findOpen(ref: JobRef): Promise<OpenJob | null>;
+  firstRunAt(args: { queue: string; priorities: number[] }): Promise<number>;
   dueJobs(args: {
     queue: string;
     priorities: number[];
@@ -93,17 +89,12 @@ export function createQueries(args: { dynamo: DynamoDBDocumentClient; table: str
       return { waiting, delayed, active, completed, failed };
     },
 
-    async findOpen(ref) {
-      const { Item } = await dynamo.send(
-        new GetCommand({
-          TableName: table,
-          Key: { pk: jobKey(ref) },
-          ConsistentRead: true,
-          ProjectionExpression: 'id, version, #state, runAt, leaseUntil',
-          ExpressionAttributeNames: { '#state': 'state' },
-        }),
-      );
-      return Item ? decodeOpenJob(Item) : null;
+    async firstRunAt({ queue, priorities }) {
+      const times = priorities.map(async (priority) => {
+        const [first] = await take({ from: entries(allPendingJobs({ queue, priority }), 1), count: 1 });
+        return first ? runAtOf(readString(first, 'gsi1sk')) : Number.POSITIVE_INFINITY;
+      });
+      return Math.min(...(await Promise.all(times)));
     },
 
     async *dueJobs({ queue, priorities, at, pageSize }) {
@@ -134,6 +125,14 @@ function expiredLeases({ queue, at }: { queue: string; at: number }): Omit<Query
   };
 }
 
+function allPendingJobs(args: { queue: string; priority: number }): Omit<QueryCommandInput, 'TableName'> {
+  return {
+    IndexName: 'GSI1',
+    KeyConditionExpression: 'gsi1pk = :pk',
+    ExpressionAttributeValues: { ':pk': pendingKey(args) },
+  };
+}
+
 function pendingJobs(args: {
   queue: string;
   priority: number;
@@ -149,14 +148,4 @@ function pendingJobs(args: {
 function decodeCandidate({ entry, stalled }: { entry: unknown; stalled: boolean }): Candidate {
   const fields = readObject(entry, 'index entry');
   return { id: readString(fields, 'id'), version: readString(fields, 'version'), stalled };
-}
-
-function decodeOpenJob(item: Record<string, unknown>): OpenJob | null {
-  const state = readString(item, 'state');
-  if (state === 'completed' || state === 'failed') return null;
-  const stalled = state === 'active';
-  return {
-    ...decodeCandidate({ entry: item, stalled }),
-    availableAt: readNumber(item, stalled ? 'leaseUntil' : 'runAt'),
-  };
 }

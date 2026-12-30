@@ -3,7 +3,7 @@ import type { CreateTableCommandInput, GlobalSecondaryIndex } from '@aws-sdk/cli
 /** The attribute to enable TTL on. DynamoDB deletes finished jobs and old rate limit windows through it. */
 export const ttlAttribute = 'expiresAt';
 
-/** The table that `dynamoBackend` and `sqsBackend` need. */
+/** The table that `dynamoBackend` needs. */
 export function tableDefinition(table: string): CreateTableCommandInput {
   return {
     TableName: table,

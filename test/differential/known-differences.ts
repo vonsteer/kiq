@@ -67,7 +67,7 @@ export const knownDifferences: KnownDifference[] = [
   },
   {
     name: 'rate limit windows follow the clock',
-    comparisons: ['dynamodb'],
+    comparisons: ['dynamodb', 'sqs'],
     scenarios: ['rate limit of 4 jobs per second'],
     reason:
       'DynamoDB counts each window in an item of its own, keyed by the time the window starts. On Redis and Postgres the first job starts the window. The scenario starts 400 ms into a second, so the first window is 600 ms.',
@@ -75,27 +75,6 @@ export const knownDifferences: KnownDifference[] = [
       const index = Number(/^times\.job (\d)$/.exec(path)?.[1]);
       return index >= 4 && isAbout(actual, Math.floor(index / 4) * 1_000 - 400);
     },
-  },
-  {
-    name: 'SQS has no priority',
-    comparisons: ['sqs'],
-    scenarios: ['priority order'],
-    reason: 'SQS cannot order messages, so the backend refuses the option with a KiqUnsupportedError.',
-    explains: ({ path, actual }) =>
-      path === 'refused'
-        ? actual === 'priority is not supported by the sqs backend'
-        : actual === undefined && !path.includes('.'),
-  },
-  {
-    name: 'a slot that is due can outlive its scheduler on SQS',
-    comparisons: ['sqs'],
-    scenarios: ['repeat every 500 ms with 2 workers'],
-    reason:
-      'SQS delays messages by whole seconds, so a slot can be due but not delivered when the scheduler is removed. Removing it cancels only the slot after that.',
-    explains: ({ path, expected, actual }) =>
-      path === 'counts.delayed'
-        ? expected === 0 && actual === 1
-        : path === 'jobs.tick#4' && expected === undefined,
   },
 ];
 

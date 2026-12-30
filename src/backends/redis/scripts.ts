@@ -7,6 +7,7 @@ import extend from './extend.lua';
 import finish from './finish.lua';
 import get from './get.lua';
 import list from './list.lua';
+import nextRunAt from './next-run-at.lua';
 import rateLimit from './rate-limit.lua';
 import release from './release.lua';
 import remove from './remove.lua';
@@ -16,7 +17,17 @@ import shared from './shared.lua';
 export type RedisClient = Redis | Cluster;
 
 export type QueueScript =
-  'add' | 'claim' | 'counts' | 'extend' | 'finish' | 'get' | 'list' | 'release' | 'remove' | 'retry';
+  | 'add'
+  | 'claim'
+  | 'counts'
+  | 'extend'
+  | 'finish'
+  | 'get'
+  | 'list'
+  | 'nextRunAt'
+  | 'release'
+  | 'remove'
+  | 'retry';
 
 export interface Script {
   text: string;
@@ -41,6 +52,7 @@ export const queueScripts: Record<QueueScript, Script> = {
   finish: queueScript(finish),
   get: queueScript(get),
   list: queueScript(list),
+  nextRunAt: queueScript(nextRunAt),
   release: queueScript(release),
   remove: queueScript(remove),
   retry: queueScript(retry),

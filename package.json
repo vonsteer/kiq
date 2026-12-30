@@ -1,7 +1,7 @@
 {
   "name": "@vonsteer/kiq",
   "version": "0.0.0",
-  "description": "Typed job queue for Postgres, Redis, DynamoDB and SQS, with Bull and BullMQ compatible APIs",
+  "description": "Typed job queue for Postgres, Redis and DynamoDB, with Bull and BullMQ compatible APIs",
   "license": "MIT",
   "author": "Val",
   "type": "module",
@@ -74,12 +74,12 @@
     },
     "./sqs": {
       "import": {
-        "types": "./dist/backends/sqs/index.d.ts",
-        "default": "./dist/backends/sqs/index.js"
+        "types": "./dist/wake-ups/sqs.d.ts",
+        "default": "./dist/wake-ups/sqs.js"
       },
       "require": {
-        "types": "./dist/backends/sqs/index.d.cts",
-        "default": "./dist/backends/sqs/index.cjs"
+        "types": "./dist/wake-ups/sqs.d.cts",
+        "default": "./dist/wake-ups/sqs.cjs"
       }
     },
     "./s3": {

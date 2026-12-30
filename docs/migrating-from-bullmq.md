@@ -14,11 +14,11 @@ Files as processors don't work either. Pass a function. [Compatibility](compatib
 
 ## 2. Pick a backend
 
-| You have                            | Use                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------- |
-| Postgres already, and modest volume | `@vonsteer/kiq/postgres`                                                |
-| AWS, and no wish to run servers     | `@vonsteer/kiq/sqs`, or `@vonsteer/kiq/dynamodb` if you need priorities |
-| Redis you're happy with             | `@vonsteer/kiq/redis`                                                   |
+| You have                            | Use                                                                      |
+| ----------------------------------- | ------------------------------------------------------------------------ |
+| Postgres already, and modest volume | `@vonsteer/kiq/postgres`                                                 |
+| AWS, and no wish to run servers     | `@vonsteer/kiq/dynamodb`, with `@vonsteer/kiq/sqs` to start jobs at once |
+| Redis you're happy with             | `@vonsteer/kiq/redis`                                                    |
 
 ## 3. Make sure handlers are idempotent
 

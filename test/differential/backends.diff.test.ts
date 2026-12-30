@@ -15,7 +15,7 @@ import { compareTraces, type Trace } from './trace.js';
 const backends: { name: Comparison; open: BackendOpener; toleranceMs: number }[] = [
   { name: 'postgres', open: openPostgres, toleranceMs: 250 },
   { name: 'dynamodb', open: openDynamo, toleranceMs: 250 },
-  { name: 'sqs', open: openSqs, toleranceMs: 1_000 },
+  { name: 'sqs', open: openSqs, toleranceMs: 250 },
 ];
 
 const onRedis = new Map<Scenario, Promise<Trace>>();

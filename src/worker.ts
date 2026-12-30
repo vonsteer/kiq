@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { type BackoffDelay, backoffDelay } from './backoff.js';
+import { createIdle } from './idle.js';
 import type { KiqRuntime, RateLimit } from './kiq.js';
 import { type Outcome, runJob, toError } from './run-job.js';
 import type { Handler, RegisteredTask } from './task.js';
@@ -83,28 +84,31 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #consume(queue: string): Promise<void> {
-    const { minMs, maxMs } = this.#runtime.idleWait;
+    const { backend, idleWait } = this.#runtime;
     const { signal } = this.#closing;
+    const idle = createIdle({ backend, queue, idleWait, signal });
     const stopped = new Promise<void>((resolve) => {
       signal.addEventListener('abort', () => resolve(), { once: true });
     });
     const running = new Set<Promise<void>>();
-    let idleMs = minMs;
     while (!signal.aborted) {
       const free = this.#options.concurrency - running.size;
       if (free <= 0) {
         await Promise.race([...running, stopped]);
         continue;
       }
-      const leases = await this.#claim(queue, free);
-      for (const lease of leases) this.#track(running, lease);
-      if (leases.length > 0) {
-        idleMs = minMs;
-        continue;
+      try {
+        const lookedAt = Date.now();
+        const leases = await this.#claim(queue, free);
+        for (const lease of leases) this.#track(running, lease);
+        if (leases.length > 0) idle.reset();
+        else await idle.wait({ max: free, lookedAt });
+      } catch (error) {
+        this.#report(error);
+        await idle.backOff();
       }
-      await sleep(idleMs, signal);
-      idleMs = Math.min(idleMs * 2, maxMs);
     }
+    await idle.close().catch((error) => this.#report(error));
   }
 
   #track(running: Set<Promise<void>>, lease: Lease): void {
@@ -118,23 +122,17 @@ export class Worker extends EventEmitter<WorkerEvents> {
     this.#running.add(run);
   }
 
-  async #claim(queue: string, max: number): Promise<Lease[]> {
-    try {
-      const limit = this.#runtime.rateLimits.get(queue);
-      if (limit) return await this.#claimWithinRateLimit(queue, limit);
-      const { signal } = this.#closing;
-      return await this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs, signal });
-    } catch (error) {
-      this.#report(error);
-      return [];
-    }
+  #claim(queue: string, max: number): Promise<Lease[]> {
+    const limit = this.#runtime.rateLimits.get(queue);
+    if (limit) return this.#claimWithinRateLimit(queue, limit);
+    return this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs });
   }
 
   async #claimWithinRateLimit(queue: string, limit: RateLimit): Promise<Lease[]> {
     const { backend } = this.#runtime;
     const { signal } = this.#closing;
     while (!signal.aborted) {
-      const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs, signal });
+      const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs });
       if (!lease) return [];
       const waitMs = await this.#takeRateLimit(lease, limit);
       if (waitMs === 0) return [lease];

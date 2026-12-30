@@ -21,8 +21,7 @@ type LeaseChanges = Pick<
 
 export interface JobStore extends JobQueries, LeaseChanges {
   dynamo: DynamoDBDocumentClient;
-  add(job: NewJob): Promise<string | null>;
-  undoAdd(args: { job: JobRef; version: string }): Promise<void>;
+  add(job: NewJob): Promise<boolean>;
   claim(args: { queue: string; candidate: Candidate; leaseMs: number }): Promise<Lease | null>;
 }
 
@@ -84,17 +83,7 @@ export function createStore({ client, table }: { client: DynamoDBClient; table: 
         ConditionExpression: 'attribute_not_exists(pk) OR expiresAtMs <= :now OR version = :version',
         ExpressionAttributeValues: { ':now': Date.now(), ':version': item.version },
       });
-      return (await unlessRejected(dynamo.send(command))) && item.version;
-    },
-
-    async undoAdd({ job, version }) {
-      const command = new DeleteCommand({
-        TableName: table,
-        Key: { pk: jobKey(job) },
-        ConditionExpression: 'version = :version',
-        ExpressionAttributeValues: { ':version': version },
-      });
-      await unlessRejected(dynamo.send(command));
+      return (await unlessRejected(dynamo.send(command))) !== null;
     },
 
     async claim({ queue, candidate, leaseMs }) {

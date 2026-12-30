@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { createBell } from '../../bell.js';
 import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
@@ -11,14 +12,18 @@ import extendSql from './extend.sql';
 import finishSql from './finish.sql';
 import getSql from './get.sql';
 import listSql from './list.sql';
+import nextRunAtSql from './next-run-at.sql';
 import rateLimitSql from './rate-limit.sql';
 import releaseSql from './release.sql';
 import removeSql from './remove.sql';
 import retrySql from './retry.sql';
+import { postgresWakeUp } from './wake-up.js';
 
 export interface PostgresBackendOptions {
   pool: Pool;
   schema?: string;
+  /** Whether a new job wakes idle workers. This holds one connection of the pool. `true` if left out. */
+  wakeUp?: boolean;
 }
 
 interface HeldJob {
@@ -41,8 +46,10 @@ export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
 }
 
 /** Keeps jobs in Postgres. Run `migrations()` first. */
-export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBackendOptions): Backend {
+export function postgresBackend(options: PostgresBackendOptions): Backend {
+  const { pool, schema = DEFAULT_SCHEMA } = options;
   const inSchema = schemaWriter(schema);
+  const wakeUp = options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema });
 
   function statement(sql: string): (values: unknown[]) => Promise<{ rows: unknown[]; changed: boolean }> {
     const text = inSchema(sql);
@@ -60,6 +67,7 @@ export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBacke
     finish: statement(finishSql),
     get: statement(getSql),
     list: statement(listSql),
+    nextRunAt: statement(nextRunAtSql),
     rateLimit: statement(rateLimitSql),
     release: statement(releaseSql),
     remove: statement(removeSql),
@@ -116,6 +124,7 @@ export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBacke
         job.createdAt,
         now,
       ]);
+      if (changed) await wakeUp.ring(job);
       return { id: job.id, created: changed };
     },
 
@@ -136,6 +145,7 @@ export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBacke
 
     async retry({ lease: { job, token }, error, runAt }) {
       const { changed } = await run.retry([job.queue, job.id, token, runAt, JSON.stringify(error)]);
+      if (changed) await wakeUp.ring(job);
       return changed;
     },
 
@@ -143,6 +153,7 @@ export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBacke
 
     async release({ lease: { job, token } }) {
       const { changed } = await run.release([job.queue, job.id, token]);
+      if (changed) await wakeUp.ring(job);
       return changed;
     },
 
@@ -179,6 +190,14 @@ export function postgresBackend({ pool, schema = DEFAULT_SCHEMA }: PostgresBacke
       const window = readObject(rows[0], 'rate limit');
       return readNumber(window, 'used') > max ? readNumber(window, 'ends_at') - now : 0;
     },
+
+    async nextRunAt({ queue }) {
+      const { rows } = await run.nextRunAt([queue]);
+      const first = readObject(rows[0], 'next run');
+      return first['run_at'] === null ? Number.POSITIVE_INFINITY : readNumber(first, 'run_at');
+    },
+
+    watch: wakeUp.watch,
 
     async close() {},
   };

@@ -431,8 +431,8 @@ describe('attemptsMade and events', () => {
     expect(jobs).toHaveLength(3);
     expect(jobs[0]).toMatchObject({
       returnvalue: { sent: true },
-      processedOn: NOW + 10,
-      finishedOn: NOW + 10,
+      processedOn: NOW,
+      finishedOn: NOW,
     });
     await expect(promise).resolves.toEqual({ sent: true });
     await queue.close();

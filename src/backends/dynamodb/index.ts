@@ -1,5 +1,6 @@
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import type { Backend } from '../../types.js';
+import { createBell } from '../../bell.js';
+import type { Backend, WakeUp } from '../../types.js';
 import { collectLeases, keepLeases } from './leases.js';
 import { createPriorities } from './priorities.js';
 import { createStore, MAX_PAYLOAD_BYTES } from './store.js';
@@ -10,12 +11,15 @@ export { tableDefinition, ttlAttribute } from './table.js';
 export interface DynamoBackendOptions {
   client: DynamoDBClient;
   table: string;
+  /** Wakes idle workers in other processes, for example `sqsWakeUp` from `@vonsteer/kiq/sqs`. */
+  wakeUp?: WakeUp;
 }
 
 const MIN_PAGE = 10;
 
 /** Keeps jobs in one DynamoDB table, created from `tableDefinition`. */
-export function dynamoBackend({ client, table }: DynamoBackendOptions): Backend {
+export function dynamoBackend(options: DynamoBackendOptions): Backend {
+  const { client, table, wakeUp = createBell() } = options;
   const store = createStore({ client, table });
   const priorities = createPriorities({ dynamo: store.dynamo, table });
 
@@ -30,7 +34,21 @@ export function dynamoBackend({ client, table }: DynamoBackendOptions): Backend 
 
     async add(job) {
       await priorities.remember({ queue: job.queue, priority: job.opts.priority });
-      return { id: job.id, created: (await store.add(job)) !== null };
+      const created = await store.add(job);
+      if (created) await wakeUp.ring(job);
+      return { id: job.id, created };
+    },
+
+    async retry(args) {
+      const held = await store.retry(args);
+      if (held) await wakeUp.ring(args.lease.job);
+      return held;
+    },
+
+    async release(args) {
+      const held = await store.release(args);
+      if (held) await wakeUp.ring(args.lease.job);
+      return held;
     },
 
     claim: ({ queue, max, leaseMs }) =>
@@ -48,6 +66,12 @@ export function dynamoBackend({ client, table }: DynamoBackendOptions): Backend 
           await collectLeases({ into: leases, claims });
         }
       }),
+
+    async nextRunAt({ queue }) {
+      return store.firstRunAt({ queue, priorities: await priorities.inUse(queue) });
+    },
+
+    watch: wakeUp.watch,
 
     async close() {},
   };
