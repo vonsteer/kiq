@@ -55,3 +55,14 @@ it('sends a 2 MB payload through SQS and returns a 2 MB result', async () => {
 it('rejects for a payload that does not exist', async () => {
   await expect(s3Payloads({ client: s3, bucket }).get({ key: 'missing' })).rejects.toThrow();
 });
+
+it('rejects for a reply without a body', async () => {
+  const empty = new S3Client({ ...aws, forcePathStyle: true });
+  empty.middlewareStack.add(() => async () => ({ output: { $metadata: {} }, response: {} }), {
+    step: 'initialize',
+  });
+  await expect(s3Payloads({ client: empty, bucket }).get({ key: 'a' })).rejects.toMatchObject({
+    code: 'KIQ_CORRUPT_JOB',
+  });
+  empty.destroy();
+});

@@ -4,6 +4,7 @@ import {
   CreateQueueCommand,
   GetQueueAttributesCommand,
   GetQueueUrlCommand,
+  MessageNotInflight,
   SendMessageCommand,
   SQSClient,
 } from '@aws-sdk/client-sqs';
@@ -44,11 +45,11 @@ async function messagesIn(queue: string): Promise<number> {
   );
 }
 
-function failingBackend(command: string) {
+function failingBackend(command: string, error = new Error(`${command} failed`)) {
   const client = new SQSClient(aws);
   client.middlewareStack.add(
     (next, context) => async (args) => {
-      if (context.commandName === command) throw new Error(`${command} failed`);
+      if (context.commandName === command) throw error;
       return next(args);
     },
     { step: 'initialize' },
@@ -213,4 +214,45 @@ it('stops waiting for messages when it is aborted', async () => {
   const signal = AbortSignal.timeout(200);
   expect(await patient.claim({ queue, max: 1, leaseMs: 1_000, signal })).toEqual([]);
   expect(Date.now() - startedAt).toBeLessThan(2_000);
+});
+
+it('refuses one SQS queue for several kiq queues', async () => {
+  const shared = await makeQueue();
+  const crossed = sqsBackend({ sqs, dynamo, table, queueUrl: () => queueUrl(shared), waitTimeSeconds: 1 });
+  await crossed.add(newJob({ queue: 'one' }));
+  await expect(crossed.claim({ queue: 'two', max: 1, leaseMs: 1_000 })).rejects.toMatchObject({
+    code: 'KIQ_UNSUPPORTED',
+  });
+});
+
+it('stores an outcome through another backend than the one that claimed the job', async () => {
+  const queue = await makeQueue();
+  const other = sqsBackend({ sqs, dynamo, table, queueUrl, waitTimeSeconds: 1 });
+  const job = newJob({ queue });
+  await backend.add(job);
+  const [first] = await claimJobs({ backend, queue, count: 1, leaseMs: 1_000 });
+  expect(first && (await other.retry({ lease: first, error: 'x', runAt: Date.now() }))).toBe(true);
+  const [second] = await claimJobs({ backend, queue, count: 1, leaseMs: 1_000 });
+  expect(second && (await other.complete({ lease: second, result: 1 }))).toBe(true);
+  expect(await backend.get(job)).toMatchObject({ state: 'completed', result: 1 });
+});
+
+it('receives nothing when it is already aborted', async () => {
+  const claim = backend.claim({ queue: 'missing', max: 1, leaseMs: 1_000, signal: AbortSignal.abort() });
+  await expect(claim).resolves.toEqual([]);
+});
+
+it('rejects when the queue does not exist', async () => {
+  await expect(backend.claim({ queue: 'missing', max: 1, leaseMs: 1_000 })).rejects.toThrow();
+});
+
+it('releases a job whose message SQS already shows again', async () => {
+  const queue = await makeQueue();
+  const late = failingBackend(
+    'ChangeMessageVisibilityCommand',
+    new MessageNotInflight({ message: 'not in flight', $metadata: {} }),
+  );
+  await late.add(newJob({ queue }));
+  const [lease] = await claimJobs({ backend: late, queue, count: 1 });
+  expect(lease && (await late.release({ lease }))).toBe(true);
 });

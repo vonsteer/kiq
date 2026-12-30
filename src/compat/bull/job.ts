@@ -33,6 +33,7 @@ export class Job<T = Untyped> {
 
   constructor(args: { queue: Queue<T>; handle: JobHandle<unknown>; record: JobRecord }) {
     const { queue, handle, record } = args;
+    const { delay = 0 } = record.opts;
     this.id = record.id;
     this.name = record.name;
     this.queue = queue;
@@ -40,7 +41,7 @@ export class Job<T = Untyped> {
     this.opts = toBullOptions(record.opts);
     this.attemptsMade = failedAttempts(record);
     this.timestamp = record.createdAt;
-    this.delay = record.state === 'delayed' && record.attemptsMade === 0 ? (record.opts.delay ?? 0) : 0;
+    this.delay = record.state === 'delayed' && record.attemptsMade === 0 ? delay : 0;
     this.processedOn = record.startedAt;
     this.finishedOn = 'finishedAt' in record ? record.finishedAt : undefined;
     this.returnvalue = record.state === 'completed' ? record.result : null;

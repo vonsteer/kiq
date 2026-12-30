@@ -104,3 +104,26 @@ it('waits for running jobs when the app closes', async () => {
 it('refuses a processor that is not a WorkerHost', async () => {
   await expect(start([NotAHost])).rejects.toThrow('NotAHost has to extend WorkerHost');
 });
+
+it('refuses to give a worker before the app has started', () => {
+  expect(() => new MailProcessor().worker).toThrow('not yet been initialized');
+});
+
+it('uses the shared options that belong to the configKey', async () => {
+  const [plain, first, second] = [testKiq(), testKiq(), testKiq()];
+  const app = await Test.createTestingModule({
+    imports: [
+      BullModule.forRootAsync({ useFactory: () => ({ kiq: plain }) }),
+      BullModule.forRoot('first', { kiq: first }),
+      BullModule.forRootAsync('second', { useFactory: () => ({ kiq: second }) }),
+      BullModule.registerQueue(
+        { name: 'a', configKey: 'first' },
+        { name: 'b', configKey: 'second' },
+        { name: 'c' },
+      ),
+    ],
+  }).compile();
+  const kiqs = ['a', 'b', 'c'].map((name) => app.get<Queue>(getQueueToken(name)).opts.kiq);
+  expect(kiqs.map((kiq) => [plain, first, second].indexOf(kiq))).toEqual([1, 2, 0]);
+  await app.close();
+});

@@ -51,7 +51,7 @@ export function createPayloads(args: { backend: Backend; store?: PayloadStore })
 }
 
 export function jsonBytes(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value) ?? 'null');
+  return Buffer.byteLength(JSON.stringify(value));
 }
 
 function isPointer(value: unknown): value is Pointer {

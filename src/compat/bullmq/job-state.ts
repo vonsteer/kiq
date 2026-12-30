@@ -26,7 +26,7 @@ const byFinish: TypeQuery['compare'] = (a, b) => finishedAt(a) - finishedAt(b);
 const waiting: TypeQuery = { state: 'waiting', includes: (job) => !priorityOf(job), compare: byRunAt };
 
 const QUERIES: Record<JobType, TypeQuery | null> = {
-  active: { state: 'active', compare: (a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) },
+  active: { state: 'active', compare: ({ startedAt: a = 0 }, { startedAt: b = 0 }) => a - b },
   completed: { state: 'completed', compare: byFinish },
   delayed: { state: 'delayed', compare: byRunAt },
   failed: { state: 'failed', compare: byFinish },
@@ -79,6 +79,12 @@ function priorityOf(job: JobRecord): number {
   return job.opts.priority ?? 0;
 }
 
-function finishedAt(job: JobRecord): number {
-  return 'finishedAt' in job ? job.finishedAt : 0;
+function finishedAt({
+  createdAt,
+  finishedAt = createdAt,
+}: {
+  createdAt: number;
+  finishedAt?: number;
+}): number {
+  return finishedAt;
 }

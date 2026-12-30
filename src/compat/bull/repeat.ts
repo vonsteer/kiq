@@ -33,10 +33,9 @@ export function nextSlotOptions(args: {
   const { options, schedule } = args;
   return new Promise((resolve, reject) => {
     const scheduler = createScheduler({ maxDelayMs: Number.POSITIVE_INFINITY, onError: reject });
-    const kiq = async (_: undefined, slot: KiqJobOptions = {}) => {
+    const kiq = (_: undefined, slot: KiqJobOptions = {}): Promise<never> => {
       resolve(slot);
-      void scheduler.stop();
-      return { cancel: async () => false };
+      return Promise.withResolvers<never>().promise;
     };
     scheduler.set({ options, kiq }, undefined, schedule);
     scheduler.start();

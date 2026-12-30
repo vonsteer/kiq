@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { assertNever } from './assert-never.js';
 import { type BackoffDelay, backoffDelay } from './backoff.js';
-import type { KiqRuntime } from './kiq.js';
+import type { KiqRuntime, RateLimit } from './kiq.js';
 import { type Outcome, runJob, toError } from './run-job.js';
 import type { Handler, RegisteredTask } from './task.js';
 import { sleep } from './timers.js';
@@ -121,7 +120,8 @@ export class Worker extends EventEmitter<WorkerEvents> {
 
   async #claim(queue: string, max: number): Promise<Lease[]> {
     try {
-      if (this.#runtime.rateLimits.has(queue)) return await this.#claimWithinRateLimit(queue);
+      const limit = this.#runtime.rateLimits.get(queue);
+      if (limit) return await this.#claimWithinRateLimit(queue, limit);
       const { signal } = this.#closing;
       return await this.#runtime.backend.claim({ queue, max, leaseMs: this.#leaseMs, signal });
     } catch (error) {
@@ -130,28 +130,28 @@ export class Worker extends EventEmitter<WorkerEvents> {
     }
   }
 
-  async #claimWithinRateLimit(queue: string): Promise<Lease[]> {
+  async #claimWithinRateLimit(queue: string, limit: RateLimit): Promise<Lease[]> {
     const { backend } = this.#runtime;
     const { signal } = this.#closing;
     while (!signal.aborted) {
       const [lease] = await backend.claim({ queue, max: 1, leaseMs: this.#leaseMs, signal });
       if (!lease) return [];
-      const waitMs = await this.#takeRateLimit(lease);
+      const waitMs = await this.#takeRateLimit(lease, limit);
       if (waitMs === 0) return [lease];
       await sleep(waitMs, signal);
     }
     return [];
   }
 
-  async #takeRateLimit(lease: Lease): Promise<number> {
-    const { backend, rateLimits } = this.#runtime;
-    const { queue } = lease.job;
-    const limit = rateLimits.get(queue);
+  async #takeRateLimit(lease: Lease, limit: RateLimit): Promise<number> {
+    const { backend } = this.#runtime;
     let waitMs = -1;
     try {
-      waitMs = limit
-        ? await backend.rateLimit({ key: queue, max: limit.max, windowMs: limit.durationMs })
-        : 0;
+      waitMs = await backend.rateLimit({
+        key: lease.job.queue,
+        max: limit.max,
+        windowMs: limit.durationMs,
+      });
     } finally {
       if (waitMs !== 0) await backend.release({ lease });
     }
@@ -159,8 +159,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #process(lease: Lease): Promise<void> {
-    const { backend } = this.#runtime;
-    if (this.#closing.signal.aborted) return void (await backend.release({ lease }));
+    if (this.#closing.signal.aborted) return this.#release(lease);
     if (lease.stalled) this.emit('stalled', await this.#withPayload(lease.job));
     const task = this.#findTask(lease.job);
     if (!task) return this.#fail(lease, new Error(`no task named ${lease.job.name}`));
@@ -191,30 +190,41 @@ export class Worker extends EventEmitter<WorkerEvents> {
     await this.#settle({ lease, job, outcome });
   }
 
-  async #settle(args: { lease: Lease; job: JobRecord; outcome: Outcome }): Promise<void> {
-    const { backend } = this.#runtime;
+  #settle(args: { lease: Lease; job: JobRecord; outcome: Outcome }): Promise<void> {
     const { lease, job, outcome } = args;
     switch (outcome.kind) {
       case 'completed':
-        if (await backend.complete({ lease, result: outcome.stored })) {
-          this.emit('completed', job, outcome.result);
-        }
-        return;
-      case 'retry': {
-        const { error, runAt } = outcome;
-        if (await backend.retry({ lease, error: error.message, runAt })) this.emit('retrying', job, error);
-        return;
-      }
+        return this.#complete(lease, outcome, job);
+      case 'retry':
+        return this.#retry(lease, outcome, job);
       case 'failed':
         return this.#fail(lease, outcome.error, job);
       case 'released':
-        await backend.release({ lease });
-        return;
+        return this.#release(lease);
       case 'lost':
-        return;
-      default:
-        return assertNever(outcome);
+        return Promise.resolve();
     }
+  }
+
+  async #complete(
+    lease: Lease,
+    { stored, result }: { stored: unknown; result: unknown },
+    job: JobRecord,
+  ): Promise<void> {
+    if (await this.#runtime.backend.complete({ lease, result: stored })) this.emit('completed', job, result);
+  }
+
+  async #retry(
+    lease: Lease,
+    { error, runAt }: { error: Error; runAt: number },
+    job: JobRecord,
+  ): Promise<void> {
+    const held = await this.#runtime.backend.retry({ lease, error: error.message, runAt });
+    if (held) this.emit('retrying', job, error);
+  }
+
+  async #release(lease: Lease): Promise<void> {
+    await this.#runtime.backend.release({ lease });
   }
 
   async #fail(lease: Lease, error: Error, job?: JobRecord): Promise<void> {

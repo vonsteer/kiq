@@ -52,13 +52,13 @@ export function createQueries(args: { dynamo: DynamoDBDocumentClient; table: str
     pageSize: number,
   ): AsyncGenerator<Record<string, unknown>> {
     const pages = paginateQuery({ client: dynamo, pageSize }, { TableName: table, ...query });
-    for await (const page of pages) yield* page.Items ?? [];
+    for await (const { Items = [] } of pages) yield* Items;
   }
 
   async function count(args: { queue: string; state: JobState }): Promise<number> {
     let total = 0;
     const query = { TableName: table, ...unexpiredJobs(args), Select: 'COUNT' as const };
-    for await (const page of paginateQuery({ client: dynamo }, query)) total += page.Count ?? 0;
+    for await (const { Count = 0 } of paginateQuery({ client: dynamo }, query)) total += Count;
     return total;
   }
 

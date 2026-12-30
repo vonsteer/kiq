@@ -19,7 +19,7 @@ import { migrations } from '@vonsteer/kiq/postgres';
 for (const sql of migrations()) await pool.query(sql);
 ```
 
-It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 16.
+It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 15, 18 and 19.
 
 ## Redis
 

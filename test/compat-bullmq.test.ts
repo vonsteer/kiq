@@ -764,3 +764,26 @@ it('has the generic parameters of BullMQ', () => {
     expectTypeOf(result).toEqualTypeOf<number>();
   });
 });
+
+it('lists active jobs in the order they started', async () => {
+  startWorker(() => new Promise(() => {}), { concurrency: 2 });
+  await queue.add('a', 1, { jobId: 'first' });
+  await advance(100);
+  await queue.add('a', 1, { jobId: 'second' });
+  await advance(100);
+  expect(idsOf(await queue.getJobs(['active'], 0, -1, true))).toEqual(['first', 'second']);
+  expect(idsOf(await queue.getActive())).toEqual(['first', 'second']);
+});
+
+it('keeps the insertion order of jobs with the same priority', async () => {
+  await queue.add('a', 1, { jobId: 'first', priority: 2 });
+  await queue.add('a', 1, { jobId: 'second', priority: 2 });
+  expect(idsOf(await queue.getJobs(['prioritized'], 0, -1, true))).toEqual(['first', 'second']);
+});
+
+it('does not run after it was closed', async () => {
+  const worker = startWorker(async () => 1, { autorun: false });
+  await worker.close();
+  await worker.run();
+  expect(worker.isRunning()).toBe(false);
+});

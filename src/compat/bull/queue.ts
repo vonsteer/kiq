@@ -41,8 +41,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   readonly #handlers: Map<string, ProcessFunction<T>> = new Map();
   readonly #jobs: WeakMap<JobRecord, Job<T>> = new WeakMap();
   readonly #workers: Worker[] = [];
-  readonly #closed: Promise<void>;
-  #markClosed: () => void = () => {};
+  readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #runsScheduler = false;
 
   constructor(name: string, options: QueueOptions) {
@@ -55,9 +54,6 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     if (limiter) kiq.queue(name, { rateLimit: { max: limiter.max, durationMs: limiter.duration } });
     this.#defaults = defaultJobOptions;
     this.#settings = settings;
-    this.#closed = new Promise((resolve) => {
-      this.#markClosed = resolve;
-    });
     this.on('error', () => {});
     this.on('newListener', assertSupportedEvent);
   }
@@ -154,7 +150,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       emitSafely(this, () => this.emit('error', toError(error)));
       throw error;
     }
-    await this.#closed;
+    await this.#closed.promise;
   }
 
   #startWorker(concurrency: number): Promise<void> {
@@ -187,7 +183,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   async #close(timeoutMs: number): Promise<void> {
     await Promise.all(this.#workers.map((worker) => worker.close(timeoutMs)));
     if (this.#runsScheduler) await this.kiq.stopScheduler();
-    this.#markClosed();
+    this.#closed.resolve();
     emitSafely(this, () => this.emit('close'));
   }
 }

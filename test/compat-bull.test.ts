@@ -11,6 +11,7 @@ import DefaultQueue, {
 import { KiqUnsupportedError } from '../src/errors.js';
 import type { Kiq } from '../src/kiq.js';
 import type { Backend } from '../src/types.js';
+import { newJob } from './conformance.js';
 import { advance, testKiq } from './helpers.js';
 
 const NOW = 1_700_000_000_000;
@@ -766,4 +767,74 @@ it('keeps the payload type', async () => {
   await advance(10);
   expect((await queue.getJob(job.id))?.returnvalue).toBe(3);
   await queue.close();
+});
+
+it.each([
+  ['fixed', [0, 1, 2]],
+  ['exponential', [0, 1, 4]],
+] as const)('waits between attempts like Bull with a %s backoff', async (type, seconds) => {
+  const { queue } = createQueue();
+  const failedAt: number[] = [];
+  queue.on('failed', () => failedAt.push(Date.now() - NOW));
+  void queue.process(boom);
+  await queue.add({}, { attempts: 3, backoff: { type, delay: 1_000 } });
+  await advance(6_000);
+  const [first = 0] = failedAt;
+  expect(failedAt.map((at) => Math.round((at - first) / 1_000))).toEqual(seconds);
+  await queue.close();
+});
+
+it('logs an error listener that throws', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { queue } = createQueue();
+  queue.on('error', () => {
+    throw new Error('bad listener');
+  });
+  await expect(queue.process(1.5, async () => {})).rejects.toThrow('Float');
+  expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: 'bad listener' }));
+  log.mockRestore();
+  await queue.close();
+});
+
+it('lists active jobs in the order they started', async () => {
+  const { queue } = createQueue();
+  void queue.process(2, () => until(1_000));
+  const first = await queue.add({});
+  await advance(100);
+  const second = await queue.add({});
+  await advance(100);
+  expect(ids(await queue.getActive())).toEqual([first.id, second.id]);
+  await advance(2_000);
+  await queue.close();
+});
+
+it('reads jobs that were added without the Bull layer', async () => {
+  const backend = memoryBackend();
+  const { queue } = createQueue({ kiq: testKiq({ backend }) });
+  await backend.add({ ...newJob({ queue: 'mail' }), data: null });
+  await backend.add(newJob({ queue: 'mail' }));
+  const [job] = await queue.getWaiting();
+  expect(job?.toJSON()).toMatchObject({ name: 'test', data: {}, delay: 0, opts: { attempts: 1, delay: 0 } });
+  expect(await queue.getWaiting()).toHaveLength(2);
+});
+
+it('ignores a job that is already removed', async () => {
+  const { queue } = createQueue();
+  const job = await queue.add({});
+  await job.remove();
+  await expect(job.remove()).resolves.toBeUndefined();
+});
+
+it('does not start a repeat whose first job could not be stored', async () => {
+  const backend = memoryBackend();
+  vi.spyOn(backend, 'add').mockRejectedValueOnce(new Error('store down'));
+  const { queue } = createQueue({ kiq: testKiq({ backend }) });
+  await expect(queue.add({}, { repeat: { every: 1_000 } })).rejects.toThrow('store down');
+  await advance(5_000);
+  expect(await queue.count()).toBe(0);
+});
+
+it('refuses a repeat without cron and every', async () => {
+  const { queue } = createQueue();
+  await expect(Reflect.apply(queue.add, queue, [{}, { repeat: {} }])).rejects.toThrow();
 });

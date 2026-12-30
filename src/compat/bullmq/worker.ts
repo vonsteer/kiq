@@ -95,7 +95,7 @@ export class Worker<
   readonly #jobs: WeakMap<JobRecord, Job<DataType, ReturnType, NameType>> = new WeakMap();
   #attempts = 0;
   #running = false;
-  #stopRun: () => void = () => {};
+  readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #closing: Promise<void> | undefined;
 
   constructor(name: string, processor: Processor<DataType, ReturnType, NameType>, opts: WorkerOptions) {
@@ -117,7 +117,7 @@ export class Worker<
       handler: (_, ctx) => this.#process(ctx),
     });
     this.#forwardEvents();
-    if (autorun) this.run().catch((error) => this.#emitError(toError(error)));
+    if (autorun) void this.run();
     setTimeout(() => this.#safely(() => this.emit('ready')), 0);
   }
 
@@ -134,11 +134,8 @@ export class Worker<
     if (this.#running) throw new Error('Worker is already running.');
     if (this.#closing) return;
     this.#running = true;
-    const stopped = new Promise<void>((resolve) => {
-      this.#stopRun = resolve;
-    });
     await this.#worker.start();
-    await stopped;
+    await this.#closed.promise;
   }
 
   isRunning(): boolean {
@@ -157,7 +154,7 @@ export class Worker<
     this.#safely(() => this.emit('closing', 'closing queue'));
     await this.#worker.close(force ? 0 : Number.POSITIVE_INFINITY);
     this.#running = false;
-    this.#stopRun();
+    this.#closed.resolve();
     this.#safely(() => this.emit('closed'));
   }
 
@@ -198,8 +195,7 @@ export class Worker<
 
   #onRetrying(record: JobRecord, error: Error): void {
     const job = this.#jobOf(record);
-    const { backoff } = record.opts;
-    job.delay = backoffDelay({ attempt: job.attemptsMade + 1, ...(backoff ? { backoff } : {}) });
+    job.delay = backoffDelay({ attempt: job.attemptsMade + 1, backoff: record.opts.backoff });
     this.#emitFailed(job, error);
   }
 

@@ -136,7 +136,7 @@ function currentDelay(record: JobRecord): number {
   if (record.state !== 'delayed') return 0;
   const attempt = finishedAttempts(record);
   const { delay = 0, backoff } = record.opts;
-  return attempt === 0 ? delay : backoffDelay({ attempt, ...(backoff ? { backoff } : {}) });
+  return attempt === 0 ? delay : backoffDelay({ attempt, backoff });
 }
 
 function failedReasonOf(record: JobRecord): string | undefined {

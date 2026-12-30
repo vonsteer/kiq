@@ -114,3 +114,16 @@ it('refuses a schedule that makes no sense', () => {
   expect(() => kiq.schedule(task, undefined, { name: 'x', cron: 'nope' })).toThrow();
   expect(() => kiq.schedule(task, undefined, { name: 'x', every: 0 })).toThrow(RangeError);
 });
+
+it('adds no more slots when it stops while it adds one', async () => {
+  const backend = memoryBackend();
+  const kiq = testKiq({ backend });
+  const task = kiq.task('t', async () => {});
+  kiq.schedule(task, undefined, { name: 'often', every: 1_000 });
+  const add = vi.spyOn(backend, 'add');
+  kiq.startScheduler();
+  await kiq.stopScheduler();
+  expect(add).toHaveBeenCalledTimes(1);
+  await advance(10_000);
+  expect(add).toHaveBeenCalledTimes(1);
+});
