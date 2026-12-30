@@ -28,15 +28,15 @@ The goal is code that Val can read top to bottom, understand, and rewrite by han
 
 ### Readability
 
-- **Names carry the meaning.** A function says what it does (`claimDueJobs`, `releaseHeldLeases`, `backoffDelay`). If you feel you need a comment to explain what a block does, move the block into a function with that name instead.
-- **Small pieces.** Functions stay under about 40 lines and files under about 250. One concept per file. Biome's `noExcessiveCognitiveComplexity` is set to 10.
-- **Comments: the bare minimum.** Only a "why" that the code can't show, in one line (for example, why `release` gives the attempt back). No comments that repeat the code, no commented-out code, no banners. Public exports get a one-line TSDoc so they show up in the editor, and nothing more.
-- **Plain control flow.** Early returns over nested `if`s. `switch` over a discriminated union that returns from every case, with no `default`, so a missing case doesn't compile. No clever generics, no decorators outside the NestJS layer, no metaprogramming.
-- **Classes only where there is state to manage:** the `Worker`, and the compat `Queue` and `Worker` classes that must look like Bull's. Everything else is plain functions and object literals.
-- **Object parameters** when a function takes two or more values of the same type: `remove({ queue, id })`, never `remove(queue, id)`.
-- **Lua and SQL live in their own `.lua` and `.sql` files**, loaded by name, so they can be read and tested on their own.
+- Name a function after what it does (`claimDueJobs`, `releaseHeldLeases`, `backoffDelay`). If you feel you need a comment to explain what a block does, move the block into a function whose name says it.
+- Functions stay under about 40 lines and files under about 250. One concept per file. Biome's `noExcessiveCognitiveComplexity` is set to 10.
+- Only comment a "why" that the code can't show, in one line (for example, why `release` gives the attempt back). No comments that repeat the code, no commented-out code, no banners. Public exports get a one-line TSDoc so they show up in the editor, and nothing more.
+- Prefer early returns to nested `if`s. A `switch` over a discriminated union returns from every case and has no `default`, so a missing case doesn't compile. No clever generics, no decorators outside the NestJS layer, no metaprogramming.
+- Use classes only where there is state to manage: the `Worker`, and the compat `Queue` and `Worker` classes that must look like Bull's. Everything else is plain functions and object literals.
+- Use object parameters when a function takes two or more values of the same type: `remove({ queue, id })`, never `remove(queue, id)`.
+- Lua and SQL live in their own `.lua` and `.sql` files, loaded by name, so they can be read and tested on their own.
 
-This is the shape the worker loop should have. It shows the style, not the final code:
+A simplified worker loop in this style:
 
 ```ts
 type Outcome =
@@ -71,10 +71,10 @@ function settleLease(lease: Lease, outcome: Outcome): Promise<boolean> {
 
 - `tsconfig.json`: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noPropertyAccessFromIndexSignature`, `verbatimModuleSyntax`, `isolatedDeclarations` (every export has an explicit type, which also keeps the API readable).
 - Biome errors on: `noExplicitAny`, `noNonNullAssertion`, `useImportType`, `noParameterAssign`, `noExcessiveCognitiveComplexity` (10).
-- **No `as` casts** outside the decoders. Anything read from Postgres, Redis, DynamoDB, SQS or S3 is `unknown` until a decoder in `src/codec.ts` checks it and returns a typed value, or throws `KiqCorruptJobError`. No schema library: the decoders are small hand-written functions.
-- **States are a discriminated union.** A `completed` job always has `result` and `finishedAt`, a `failed` job always has `error`, and the compiler enforces it.
-- **Payload types come from the handler.** `kiq.task('x', opts, async (data: Foo) => ...)` makes `task.kiq()` accept only `Foo` and `handle.result()` return the handler's type. Type tests (`test/*.test-d.ts`, run by `vitest --typecheck`) prove it, including the cases that must not compile.
-- **Errors are classes with a `code`**: `KiqUnsupportedError`, `KiqTimeoutError`, `KiqPayloadTooLargeError`, `KiqCorruptJobError`, `UnrecoverableError`. Never throw strings.
+- No `as` casts outside the decoders. Anything read from Postgres, Redis, DynamoDB, SQS or S3 is `unknown` until a decoder in `src/codec.ts` checks it and returns a typed value, or throws `KiqCorruptJobError`. The decoders are small hand-written functions, so there is no schema library.
+- States are a discriminated union. A `completed` job always has `result` and `finishedAt`, a `failed` job always has `error`, and the compiler enforces it.
+- Payload types come from the handler. `kiq.task('x', opts, async (data: Foo) => ...)` makes `task.kiq()` accept only `Foo` and `handle.result()` return the handler's type. Type tests (`test/*.test-d.ts`, run by `vitest --typecheck`) prove it, including the cases that must not compile.
+- Errors are classes with a `code`: `KiqUnsupportedError`, `KiqTimeoutError`, `KiqPayloadTooLargeError`, `KiqCorruptJobError`, `UnrecoverableError`. Never throw strings.
 - CI also runs `publint` and `@arethetypeswrong/cli`, so the ESM and CJS builds and their types resolve correctly for users.
 
 ### Tests

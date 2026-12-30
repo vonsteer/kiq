@@ -4,7 +4,7 @@ Move one queue at a time, with both libraries running side by side.
 
 ## 1. Check what you use
 
-kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Finding them first is cheaper:
+kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Search your code for them before you start:
 
 ```sh
 rg -n "progress\(|\.log\(|\.pause\(|\.resume\(|lifo|backoffStrategies|global:|\.retry\(|\.promote\(|removeOn(Complete|Fail):\s*\d" src

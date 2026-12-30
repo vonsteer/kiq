@@ -1,8 +1,25 @@
 # kiq
 
-Typed job queue for TypeScript. It stores jobs in Postgres, Redis, DynamoDB, or SQS with DynamoDB, and it can stand in for Bull and BullMQ.
+[![npm](https://img.shields.io/npm/v/%40vonsteer%2Fkiq)](https://www.npmjs.com/package/@vonsteer/kiq)
+[![CI](https://github.com/vonsteer/kiq/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vonsteer/kiq/actions/workflows/ci.yml?query=branch%3Amain)
+[![coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](vitest.config.ts)
+[![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
+[![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-> **A job can run more than once.** If a worker dies, or loses its lease, another worker runs the job again. Handlers must be idempotent: running one twice must do no harm. Bull and BullMQ have the same rule.
+A typed job queue for Node.js that runs on the storage you already have: Postgres, Redis, DynamoDB or SQS.
+
+```ts
+const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
+  await mailer.send(to);
+});
+
+await sendEmail.kiq({ to: 'ada@example.com' });
+```
+
+- `sendEmail.kiq()` only accepts what the handler takes, and results have the type it returns.
+- You pass in your own `pg`, `ioredis` or AWS client, so kiq never reads credentials.
+- If you use Bull or BullMQ, you can [change the imports](#replace-bull-or-bullmq) and keep your processors. This works for the NestJS modules too.
+- It has retries with backoff, delays, priorities, cron schedules, rate limits, time limits and graceful shutdown.
 
 ## Quick start
 
@@ -12,31 +29,37 @@ npm install @vonsteer/kiq pg
 
 ```ts
 import { createKiq } from '@vonsteer/kiq';
-import { postgresBackend } from '@vonsteer/kiq/postgres';
+import { migrations, postgresBackend } from '@vonsteer/kiq/postgres';
 import pg from 'pg';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+for (const sql of migrations()) await pool.query(sql); // once, in your migration tool
+
 const kiq = createKiq({ backend: postgresBackend({ pool }) });
 
-const sendEmail = kiq.task(
-  'send-email',
-  { queue: 'emails', attempts: 5, backoff: { type: 'exponential', delay: 1_000 }, timeoutMs: 30_000 },
-  async ({ to }: { to: string }, ctx) => mailer.send(to, { signal: ctx.signal }),
+const greet = kiq.task(
+  'greet',
+  { attempts: 5, backoff: { type: 'exponential', delay: 1_000 } },
+  (name: string) => {
+    return `Hello ${name}`;
+  },
 );
 
-const worker = kiq.worker({ queues: ['emails'], concurrency: 10 });
+const worker = kiq.worker({ concurrency: 10 });
 worker.on('failed', (job, error) => console.error(job.id, error));
 await worker.start();
 
-const handle = await sendEmail.kiq({ to: 'ada@example.com' });
-await handle.result({ timeout: 30_000 });
+const handle = await greet.kiq('Ada');
+console.log(await handle.result({ timeout: 10_000 })); // Hello Ada
 
 await worker.close();
+await pool.end();
 ```
 
-`sendEmail.kiq()` accepts only the type its handler takes, and `handle.result()` returns the type the handler returns.
+> [!IMPORTANT]
+> A job can run more than once. If a worker dies or loses its lease, another worker runs the job again, so write handlers that are safe to repeat. The same is true of Bull and BullMQ.
 
-kiq uses the clients you give it. It never reads credentials and never creates tables or queues. Create the Postgres tables first, with the SQL that `migrations()` returns. [Backends](docs/backends.md) has the setup for each one.
+## Backends
 
 | Backend                  | Setup                                                                   |
 | ------------------------ | ----------------------------------------------------------------------- |
@@ -46,45 +69,106 @@ kiq uses the clients you give it. It never reads credentials and never creates t
 | SQS + DynamoDB           | `sqsBackend({ sqs, dynamo, table, queueUrl })` from `@vonsteer/kiq/sqs` |
 | Memory, for tests        | `memoryBackend()` from `@vonsteer/kiq`                                  |
 
-## More
+You create the tables and queues. [Backends](docs/backends.md) has the setup, limits and IAM permissions of each one.
+
+## Usage
+
+### Delay, dedupe and cancel
 
 ```ts
-await sendEmail.kiq({ to }, { delay: 60_000, jobId: 'welcome:42' });
+const handle = await sendEmail.kiq({ to }, { delay: 60_000, jobId: 'welcome:42' });
 await handle.cancel();
+```
 
+A second send with the same `jobId` does nothing for as long as the job is kept: 1 day after it completes and 7 days after it fails, unless you set `keepCompletedMs` or `keepFailedMs`.
+
+### Schedules
+
+```ts
 kiq.schedule(report, undefined, { name: 'daily-report', cron: '0 8 * * *', tz: 'America/Mexico_City' });
+```
+
+You can add the same schedule in every worker process. kiq creates one job per slot.
+
+### Rate limits
+
+```ts
 kiq.queue('partner-api', { rateLimit: { max: 4, durationMs: 15_000 } });
 ```
 
-- **`jobId`** makes a send idempotent for as long as the job is kept: 1 day after it completes and 7 days after it fails, unless you set `keepCompletedMs` or `keepFailedMs`.
-- **Schedules** run in every worker process and need no leader. The slot is part of the job id, so each slot becomes one job.
-- **`UnrecoverableError`** fails a job at once, without more attempts.
-- **Big payloads** can go to S3 with `payloadStore: s3Payloads({ client, bucket })` from `@vonsteer/kiq/s3`.
+All workers of the queue share the limit.
 
-- **Idle workers poll**, after 1 s and then up to every 5 s. Set `idleWait: { minMs, maxMs }` in `createKiq` if jobs on quiet queues must start sooner.
+### Time limits
 
-### A timeout can't stop your code
+```ts
+const callPartner = kiq.task(
+  'call-partner',
+  { queue: 'partner-api', timeoutMs: 30_000 },
+  async (url: string, ctx) => {
+    await fetch(url, { signal: ctx.signal });
+  },
+);
+```
 
-JavaScript can't kill a running promise. At `timeoutMs`, kiq aborts `ctx.signal`, counts the attempt as failed and moves on. A handler that ignores the signal keeps running, possibly next to its own retry. Pass `ctx.signal` to `fetch` and to your clients.
+JavaScript can't kill a running promise. At `timeoutMs`, kiq aborts `ctx.signal`, counts the attempt as failed and moves on. A handler that ignores the signal keeps running, possibly next to its own retry.
+
+### Fail without retries
+
+Throw `UnrecoverableError` to fail a job at once.
+
+### Big payloads
+
+```ts
+const kiq = createKiq({ backend, payloadStore: s3Payloads({ client, bucket }) });
+```
+
+Payloads and results over 200 kB go to S3. `s3Payloads` comes from `@vonsteer/kiq/s3`.
+
+### Start jobs sooner
+
+Workers poll. On a quiet queue they look after 1 s, and then up to every 5 s. Set `idleWait: { minMs: 50, maxMs: 500 }` in `createKiq` for a faster start and more requests to the backend. SQS workers wait on SQS instead.
+
+## Replace Bull or BullMQ
+
+```diff
+-import { Queue, Worker } from 'bullmq';
++import { Queue, Worker } from '@vonsteer/kiq/bullmq';
+
+-const queue = new Queue('emails', { connection });
++const queue = new Queue('emails', { kiq });
+```
+
+| From             | To                            | Guide                                                  |
+| ---------------- | ----------------------------- | ------------------------------------------------------ |
+| `bull`           | `@vonsteer/kiq/bull`          | [Migrating from Bull](docs/migrating-from-bull.md)     |
+| `bullmq`         | `@vonsteer/kiq/bullmq`        | [Migrating from BullMQ](docs/migrating-from-bullmq.md) |
+| `@nestjs/bull`   | `@vonsteer/kiq/nestjs/bull`   | [Migrating from Bull](docs/migrating-from-bull.md)     |
+| `@nestjs/bullmq` | `@vonsteer/kiq/nestjs/bullmq` | [Migrating from BullMQ](docs/migrating-from-bullmq.md) |
+
+CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't have throws `KiqUnsupportedError`, and [Compatibility](docs/compatibility.md) lists them all.
 
 ## Compared with others
 
-|                                 | kiq                            | BullMQ          | taskiq                |
-| ------------------------------- | ------------------------------ | --------------- | --------------------- |
-| Language                        | TypeScript                     | TypeScript      | Python                |
-| Storage                         | Postgres, Redis, DynamoDB, SQS | Redis           | Many, through plugins |
-| Payload types from the handler  | Yes                            | Written by hand | Yes                   |
-| Flows, dashboards, job progress | No                             | Yes             | Partly                |
+|                                    | kiq                            | BullMQ          | pg-boss                |
+| ---------------------------------- | ------------------------------ | --------------- | ---------------------- |
+| Storage                            | Postgres, Redis, DynamoDB, SQS | Redis           | Postgres               |
+| Payload types                      | Inferred from the handler      | Written by hand | Written by hand        |
+| New jobs reach an idle worker      | By polling                     | At once         | By polling or `NOTIFY` |
+| Send inside a database transaction | No                             | No              | Yes                    |
+| Flows, dashboard                   | No                             | Yes             | Yes                    |
 
-## Docs
+If you only use Redis and need flows or a dashboard, use BullMQ. If you only use Postgres and send jobs inside transactions, use pg-boss.
 
-- [Backends](docs/backends.md): setup, limits and IAM permissions
-- [Compatibility](docs/compatibility.md) with Bull and BullMQ, and what differs
-- [Migrating from Bull](docs/migrating-from-bull.md)
-- [Migrating from BullMQ](docs/migrating-from-bullmq.md)
+## More docs
+
 - [Tracing](docs/tracing.md) with OpenTelemetry
 - [Example](examples/webhook-delivery): a NestJS webhook sender
+- [Changelog](CHANGELOG.md)
+
+## Contributing
+
+Bug reports, fixes and ideas are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to set up the project, run the tests and open a pull request.
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -44,28 +44,28 @@ These differences don't throw, so read them before you migrate.
 
 ### Against both
 
-- **Finished jobs expire.** Bull and BullMQ keep them until you remove them. kiq keeps completed jobs for 1 day and failed jobs for 7 days. With `@vonsteer/kiq/bullmq`, set `removeOnComplete: { age }` and `removeOnFail: { age }`, in seconds, to change it.
-- **Idle workers poll.** Bull and BullMQ are told about a new job. An idle kiq worker looks after 1 s, and then up to every 5 s, so a job on a quiet queue can start up to 5 s late. This includes delayed jobs and retries. Set `createKiq({ backend, idleWait: { minMs: 50, maxMs: 500 } })` for a faster start and more requests to the backend.
-- **Stalled jobs come back when the lease ends** (`lockDuration`). Bull and BullMQ need two or three rounds of `stalledInterval`.
-- **A forced close gives jobs back at once.** Bull and BullMQ wait for the lock to expire, and then report the job as stalled.
-- **Schedules live in your code, not in the storage.** Every process that adds one has to remove it: `removeRepeatable` and `removeJobScheduler` only reach the process that calls them.
+- Finished jobs expire. Bull and BullMQ keep them until you remove them. kiq keeps completed jobs for 1 day and failed jobs for 7 days. With `@vonsteer/kiq/bullmq`, set `removeOnComplete: { age }` and `removeOnFail: { age }`, in seconds, to change it.
+- Idle workers poll. Redis tells Bull and BullMQ workers about a new job, but an idle kiq worker looks after 1 s, and then up to every 5 s, so a job on a quiet queue can start up to 5 s late. This includes delayed jobs and retries. Set `createKiq({ backend, idleWait: { minMs: 50, maxMs: 500 } })` for a faster start and more requests to the backend.
+- Stalled jobs come back when the lease ends (`lockDuration`). Bull and BullMQ need two or three rounds of `stalledInterval`.
+- A forced close gives jobs back at once. Bull and BullMQ wait for the lock to expire, and then report the job as stalled.
+- Schedules live in your code and aren't saved in the storage. Every process that adds one has to remove it: `removeRepeatable` and `removeJobScheduler` only reach the process that calls them.
 
 ### Against Bull
 
-- **Rate limits use fixed windows.** Jobs over the limit start together in the next window. Bull spreads them out.
+- Rate limits use fixed windows. Jobs over the limit start together in the next window. Bull spreads them out.
 
 ### Against BullMQ
 
-- **An `every` scheduler first runs at the next multiple of `every`.** BullMQ runs the first job at once.
+- An `every` scheduler first runs at the next multiple of `every`. BullMQ runs the first job at once.
 
 ### On some backends
 
-- **DynamoDB, and SQS with it:** rate limit windows follow the clock, so the first one can be shorter.
-- **SQS:** order isn't guaranteed, and delays are whole seconds. A schedule's slot that is already due can still run once after you remove the schedule.
+- On DynamoDB and SQS, rate limit windows follow the clock, so the first one can be shorter.
+- SQS doesn't guarantee order, and its delays are whole seconds. A schedule's slot that is already due can still run once after you remove the schedule.
 
 ## Options without effect
 
 These tune Redis in Bull and BullMQ. kiq accepts and ignores them, so you can leave them in place:
 
-- **`@vonsteer/kiq/bull`:** `prefix`, and the settings `stalledInterval`, `lockRenewTime`, `guardInterval`, `retryProcessDelay` and `drainDelay`.
-- **`@vonsteer/kiq/bullmq`:** `prefix`, `skipVersionCheck`, `stalledInterval`, `drainDelay`, `lockRenewTime`, `runRetryDelay` and `skipStalledCheck`.
+- `@vonsteer/kiq/bull`: `prefix`, and the settings `stalledInterval`, `lockRenewTime`, `guardInterval`, `retryProcessDelay` and `drainDelay`.
+- `@vonsteer/kiq/bullmq`: `prefix`, `skipVersionCheck`, `stalledInterval`, `drainDelay`, `lockRenewTime`, `runRetryDelay` and `skipStalledCheck`.
