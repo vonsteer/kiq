@@ -3,41 +3,40 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: [22, 24]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm test
       - run: npm run example
       - run: npm run check:package
+      - run: npm audit --omit=dev
 
-  integration:
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: ["test:int", "test:diff", "test:soak"]
+        suite: ["test", "test:diff", "test:soak"]
     env:
       KIQ_REDIS_CLUSTER: 127.0.0.1:7100
     steps:
@@ -51,3 +50,49 @@ jobs:
       - run: npm ci
       - run: docker compose --profile cluster up -d --wait
       - run: npm run ${{ matrix.suite }}
+
+  compatibility:
+    name: compatibility (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: oldest
+            node: 22
+            postgres: postgres:15
+            redis: redis:6.2
+            packages: ioredis@5 @nestjs/common@10 @nestjs/core@10 @nestjs/testing@10
+          - name: newest
+            node: 26
+            postgres: postgres:19
+            redis: valkey/valkey:9
+            packages: ioredis@6 @nestjs/common@11 @nestjs/core@11 @nestjs/testing@11
+    env:
+      POSTGRES_IMAGE: ${{ matrix.postgres }}
+      REDIS_IMAGE: ${{ matrix.redis }}
+      PACKAGES: ${{ matrix.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save --force $PACKAGES
+      - run: npx tsc --noEmit
+      - run: docker compose up -d --wait
+      - run: npm test -- --coverage.enabled=false
+
+  ci-passed:
+    if: always()
+    needs: [check, test, compatibility]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = "success success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
