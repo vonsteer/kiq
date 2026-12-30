@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Redis } from 'ioredis';
 import { afterAll, expect, it } from 'vitest';
 import { redisBackend } from '../src/backends/redis/index.js';
@@ -80,6 +81,7 @@ it('takes over a stalled job in claim order, before younger waiting jobs', async
   const queue = 'stalled';
   await backend.add(newJob({ queue, id: 'old', opts: { priority: 1 } }));
   await claimJobs({ backend, queue, count: 1, leaseMs: 1 });
+  await sleep(10);
   await backend.add(newJob({ queue, id: 'young', opts: { priority: 1 } }));
   await backend.add(newJob({ queue, id: 'urgent' }));
   const leases = await claimJobs({ backend, queue, count: 3 });
