@@ -22,6 +22,7 @@ import releaseSql from './release.sql';
 import removeSql from './remove.sql';
 import resumeSql from './resume.sql';
 import retrySql from './retry.sql';
+import runNowSql from './run-now.sql';
 import updateSql from './update.sql';
 import { postgresWakeUp } from './wake-up.js';
 
@@ -81,6 +82,7 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
     remove: statement(removeSql),
     resume: statement(resumeSql),
     retry: statement(retrySql),
+    runNow: statement(runNowSql),
     update: statement(updateSql),
   };
 
@@ -176,6 +178,12 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
 
     async remove({ queue, id }) {
       const { changed } = await run.remove([queue, id]);
+      return changed;
+    },
+
+    async runNow(ref) {
+      const { changed } = await run.runNow([ref.queue, ref.id, Date.now()]);
+      if (changed) await wakeUp.ring(ref);
       return changed;
     },
 

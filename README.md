@@ -127,6 +127,16 @@ Throw `UnrecoverableError` to fail a job at once.
 
 Call `ctx.discard()` to let the current attempt finish, but without a retry if it fails.
 
+### Run failed jobs again
+
+```ts
+for (const job of await kiq.jobs({ queue: 'emails', state: 'failed' })) {
+  await kiq.handle(job).runNow();
+}
+```
+
+A failed job starts over with all its attempts. `runNow()` also starts a delayed job early. It returns `false` if the job is running, completed or gone.
+
 ### Progress
 
 ```ts

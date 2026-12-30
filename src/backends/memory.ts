@@ -167,6 +167,21 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       return entries.delete(memoryKey(ref));
     },
 
+    async runNow(ref) {
+      const entry = find(ref);
+      if (!entry || entry.status.state === 'active' || entry.status.state === 'completed') return false;
+      if (entry.status.state === 'failed') {
+        Object.assign(entry.job, { attemptsMade: 0, stalledCount: 0 });
+        entry.status = { state: 'waiting' };
+      } else {
+        entry.status = { ...entry.status, state: 'waiting' };
+      }
+      entry.job.runAt = now();
+      entry.expiresAt = Number.POSITIVE_INFINITY;
+      await bell.ring(ref);
+      return true;
+    },
+
     async get(ref) {
       const entry = find(ref);
       return entry ? toRecord(entry) : null;

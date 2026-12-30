@@ -12,6 +12,7 @@ import rateLimit from './rate-limit.lua';
 import release from './release.lua';
 import remove from './remove.lua';
 import retry from './retry.lua';
+import runNow from './run-now.lua';
 import shared from './shared.lua';
 import update from './update.lua';
 
@@ -27,6 +28,7 @@ export type QueueScript =
   | 'release'
   | 'remove'
   | 'retry'
+  | 'runNow'
   | 'update';
 
 export interface Script {
@@ -56,6 +58,7 @@ export const queueScripts: Record<QueueScript, Script> = {
   release: queueScript(release),
   remove: queueScript(remove),
   retry: queueScript(retry),
+  runNow: queueScript(runNow),
   update: queueScript(update),
 };
 

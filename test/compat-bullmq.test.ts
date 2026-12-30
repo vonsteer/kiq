@@ -270,6 +270,18 @@ describe('Queue getters', () => {
     );
   });
 
+  it('has a count for each type, and the state of a job by id', async () => {
+    await addMix();
+    expect(idsOf(await queue.getPrioritized())).toEqual(['high', 'low']);
+    const counts = [
+      ...[queue.getWaitingCount(), queue.getPrioritizedCount(), queue.getDelayedCount()],
+      ...[queue.getActiveCount(), queue.getCompletedCount(), queue.getFailedCount()],
+    ];
+    expect(await Promise.all(counts)).toEqual([2, 2, 2, 0, 0, 0]);
+    const states = ['w1', 'low', 'soon', 'nope'].map((id) => queue.getJobState(id));
+    expect(await Promise.all(states)).toEqual(['waiting', 'prioritized', 'delayed', 'unknown']);
+  });
+
   it('returns undefined for a job that does not exist', async () => {
     expect(await queue.getJob('nope')).toBeUndefined();
     expect(await Job.fromId(queue, 'nope')).toBeUndefined();
@@ -300,6 +312,60 @@ describe('remove', () => {
     const job = await queue.add('a', 1);
     await job.remove();
     expect(await job.getState()).toBe('unknown');
+  });
+});
+
+describe('running jobs by hand', () => {
+  it('retries a failed job with all its attempts', async () => {
+    let runs = 0;
+    startWorker(async () => {
+      runs += 1;
+      if (runs <= 3) throw new Error('boom');
+    });
+    const { id } = await queue.add('a', 1, { attempts: 2 });
+    await advance(100);
+    const failed = await queue.getJob(id);
+    expect(failed).toMatchObject({ attemptsMade: 2, failedReason: 'boom' });
+    await failed?.retry('failed', { resetAttemptsMade: true });
+    expect(failed && numbersOf(failed)).toEqual([0, 0, 0]);
+    expect(failed).not.toHaveProperty('failedReason');
+    await advance(100);
+    expect([runs, await failed?.getState()]).toEqual([4, 'completed']);
+    await expect(failed?.retry('completed')).rejects.toEqual(unsupported('retry() of a completed job'));
+  });
+
+  it('says why a job can not be retried or promoted', async () => {
+    const job = await queue.add('a', 1, { jobId: 'x' });
+    await expect(job.retry()).rejects.toThrow('Job x is not in the failed state. reprocessJob');
+    await expect(job.promote()).rejects.toThrow('Job x is not in the delayed state. promote');
+    await job.remove();
+    await expect(job.promote()).rejects.toThrow('Missing key for job x. promote');
+  });
+
+  it('promotes one delayed job, or all of them', async () => {
+    const jobs = [];
+    for (const jobId of ['x', 'y', 'z']) jobs.push(await queue.add('a', 1, { jobId, delay: 9_000 }));
+    await jobs[0]?.promote();
+    expect(jobs[0]?.delay).toBe(0);
+    expect([await queue.getWaitingCount(), await queue.getDelayedCount()]).toEqual([1, 2]);
+    await queue.promoteJobs({ count: 1 });
+    expect([await queue.getWaitingCount(), await queue.getDelayedCount()]).toEqual([3, 0]);
+  });
+
+  it('retries all failed jobs', async () => {
+    let broken = true;
+    startWorker(async () => {
+      if (broken) throw new Error('boom');
+    });
+    for (const name of ['a', 'b']) await queue.add(name, 1);
+    await advance(100);
+    broken = false;
+    await queue.retryJobs({ count: 1 });
+    await advance(100);
+    expect(await queue.getJobCounts('completed', 'failed')).toEqual({ completed: 2, failed: 0 });
+    await expect(queue.retryJobs({ state: 'completed' })).rejects.toEqual(
+      unsupported('retryJobs of completed jobs'),
+    );
   });
 });
 

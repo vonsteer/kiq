@@ -1,29 +1,13 @@
 import type { JobHandle } from '../../handle.js';
-import type { Kiq } from '../../kiq.js';
 import { addAll } from '../add-all.js';
+import { runAllNow } from '../run-all.js';
 import type { Untyped } from '../untyped.js';
-import { Job, jobFromRecord, removeJob } from './job.js';
-import {
-  type BulkJobOptions,
-  type DefaultJobOptions,
-  type JobsOptions,
-  toKiqBackoff,
-  toKiqOptions,
-} from './job-options.js';
-import { checkedTypes, countByType, type JobType, listByType } from './job-state.js';
-import { assertNameAndKiq } from './queue-options.js';
+import { Job, removeJob } from './job.js';
+import { type BulkJobOptions, type JobsOptions, toKiqBackoff, toKiqOptions } from './job-options.js';
+import { QueueGetters } from './queue-getters.js';
+import type { QueueOptions } from './queue-options.js';
 import { type JobSchedulerTemplate, type RepeatOptions, toScheduleOptions } from './scheduler-options.js';
-import { assertSupportedKeys, type RefusingEmitter, refusingEmitter } from './unsupported.js';
-import { QUEUE_METHODS, type QueueMethod } from './unsupported-methods.js';
-
-export interface QueueOptions {
-  kiq: Kiq;
-  defaultJobOptions?: DefaultJobOptions;
-  /** Has no effect. */
-  prefix?: string;
-  /** Has no effect. */
-  skipVersionCheck?: boolean;
-}
+import { assertSupportedKeys, unsupported } from './unsupported.js';
 
 interface BulkJob<DataType, NameType> {
   name: NameType;
@@ -31,31 +15,21 @@ interface BulkJob<DataType, NameType> {
   opts?: BulkJobOptions;
 }
 
-const QueueBase: RefusingEmitter<QueueMethod> = refusingEmitter({
-  methods: QUEUE_METHODS,
-  events: ['error', 'paused', 'resumed'],
-});
-
 /** BullMQ's `Queue` on top of kiq. */
 export class Queue<
   DataType = Untyped,
   ReturnType = Untyped,
   NameType extends string = string,
-> extends QueueBase<{ error: [error: Error]; paused: []; resumed: [] }> {
-  readonly name: string;
-  readonly opts: QueueOptions;
+> extends QueueGetters<DataType, ReturnType, NameType> {
   #startedScheduler = false;
 
   constructor(name: string, opts: QueueOptions) {
-    super();
-    assertNameAndKiq(name, opts);
+    super(name, opts);
     assertSupportedKeys({
       given: opts,
       supported: ['kiq', 'connection', 'defaultJobOptions', 'prefix', 'skipVersionCheck'],
     });
     toKiqOptions(opts.defaultJobOptions ?? {});
-    this.name = name;
-    this.opts = opts;
   }
 
   async add(
@@ -73,65 +47,22 @@ export class Queue<
     return addAll({ kiq: this.opts.kiq, jobs: checked, add: (job) => this.#send(job) });
   }
 
-  getJob(jobId: string): Promise<Job<DataType, ReturnType, NameType> | undefined> {
-    return Job.fromId<DataType, ReturnType, NameType>(this, jobId);
-  }
-
-  /** `start` and `end` are inclusive and count per type. A negative one counts from the end. */
-  async getJobs(
-    types: JobType[] | JobType = [],
-    start = 0,
-    end = -1,
-    asc = false,
-  ): Promise<Job<DataType, ReturnType, NameType>[]> {
-    const wanted = checkedTypes(typeof types === 'string' ? [types] : types);
-    const { kiq } = this.opts;
-    const perType = await Promise.all(wanted.map((type) => listByType({ kiq, queue: this.name, type })));
-    const pages = perType.map((records) =>
-      (asc ? records : records.reverse()).slice(start, end === -1 ? undefined : end + 1),
-    );
-    const unique = new Map(pages.flat().map((record) => [record.id, record]));
-    return [...unique.values()].map((record) => jobFromRecord<DataType, ReturnType, NameType>(this, record));
-  }
-
-  getWaiting(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
-    return this.getJobs('waiting', start, end, true);
-  }
-
-  getDelayed(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
-    return this.getJobs('delayed', start, end, true);
-  }
-
-  getActive(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
-    return this.getJobs('active', start, end, true);
-  }
-
-  getCompleted(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
-    return this.getJobs('completed', start, end, false);
-  }
-
-  getFailed(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
-    return this.getJobs('failed', start, end, false);
-  }
-
-  async getJobCounts(...types: JobType[]): Promise<Record<string, number>> {
-    return countByType({ kiq: this.opts.kiq, queue: this.name, types: checkedTypes(types) });
-  }
-
-  async getJobCountByTypes(...types: JobType[]): Promise<number> {
-    const counts = await this.getJobCounts(...types);
-    return Object.values(counts).reduce((sum, count) => sum + count, 0);
-  }
-
-  /** Counts the jobs that wait to run, now or later. */
-  async count(): Promise<number> {
-    const { waiting, delayed } = await this.opts.kiq.counts({ queue: this.name });
-    return waiting + delayed;
-  }
-
   /** Returns 1 when the job is gone and 0 when it is running. */
   remove(jobId: string): Promise<number> {
     return removeJob(this, jobId);
+  }
+
+  /** Runs all failed jobs again. `count` has no effect. */
+  async retryJobs(opts: { count?: number; state?: 'failed' | 'completed' } = {}): Promise<void> {
+    assertSupportedKeys({ given: opts, supported: ['count', 'state'] });
+    const { state = 'failed' } = opts;
+    if (state !== 'failed') throw unsupported(`retryJobs of ${state} jobs`);
+    await runAllNow({ kiq: this.opts.kiq, queue: this.name, state });
+  }
+
+  /** Runs all delayed jobs now. `count` has no effect. */
+  promoteJobs(_opts?: { count?: number }): Promise<void> {
+    return runAllNow({ kiq: this.opts.kiq, queue: this.name, state: 'delayed' });
   }
 
   /** Runs a job on a schedule while this process is up. Resolves to the next job, if it is stored already. */

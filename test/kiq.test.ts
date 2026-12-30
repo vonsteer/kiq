@@ -156,6 +156,15 @@ it('resolves, rejects or times out while waiting for a result', async () => {
   await worker.close();
 });
 
+it('runs a delayed job now', async () => {
+  const kiq = testKiq();
+  const task = kiq.task('t', async () => {});
+  const handle = await task.kiq(undefined, { delay: 60_000 });
+  expect(await handle.runNow()).toBe(true);
+  expect(await handle.state()).toBe('waiting');
+  expect(await kiq.handle({ queue: 'default', id: 'missing' }).runNow()).toBe(false);
+});
+
 it('cancels a waiting job', async () => {
   const kiq = testKiq();
   const task = kiq.task('t', async () => {});

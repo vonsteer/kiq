@@ -82,6 +82,25 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
     throw new Error(`Job ${this.id} could not be removed because it is locked by another worker`);
   }
 
+  /** Runs a failed job again, with all its attempts, as with `resetAttemptsMade` in BullMQ. */
+  async retry(
+    state: 'failed' | 'completed' = 'failed',
+    _opts?: { resetAttemptsMade?: boolean; resetAttemptsStarted?: boolean },
+  ): Promise<void> {
+    if (state !== 'failed') throw unsupported(`retry() of a ${state} job`);
+    await this.#runNow({ state, command: 'reprocessJob' });
+    Object.assign(this, { attemptsMade: 0, attemptsStarted: 0, returnvalue: null });
+    delete this.failedReason;
+    delete this.finishedOn;
+    delete this.processedOn;
+  }
+
+  /** Runs a delayed job now. */
+  async promote(): Promise<void> {
+    await this.#runNow({ state: 'delayed', command: 'promote' });
+    this.delay = 0;
+  }
+
   async getState(): Promise<JobState | 'unknown'> {
     const state = await this.#source.opts.kiq.handle(refTo(this.#source, this.id)).state();
     return state ? toBullState({ state, priority: this.priority }) : 'unknown';
@@ -109,6 +128,15 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
 
   async isWaitingChildren(): Promise<boolean> {
     return (await this.getState()) === 'waiting-children';
+  }
+
+  async #runNow(args: { state: 'failed' | 'delayed'; command: string }): Promise<void> {
+    const { state, command } = args;
+    const handle = this.#source.opts.kiq.handle(refTo(this.#source, this.id));
+    const current = await handle.state();
+    if (!current) throw new Error(`Missing key for job ${this.id}. ${command}`);
+    if (current === state && (await handle.runNow())) return;
+    throw new Error(`Job ${this.id} is not in the ${state} state. ${command}`);
   }
 
   #context(method: string): Ctx {

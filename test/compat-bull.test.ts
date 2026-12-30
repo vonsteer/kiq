@@ -862,12 +862,72 @@ describe('pause and resume', () => {
   });
 });
 
+describe('running jobs by hand', () => {
+  it('retries a failed job with all its attempts', async () => {
+    const { queue } = createQueue();
+    let runs = 0;
+    void queue.process(async () => {
+      runs += 1;
+      if (runs <= 3) throw new Error('boom');
+      return 'ok';
+    });
+    const { id } = await queue.add({}, { attempts: 2 });
+    await advance(100);
+    const failed = await queue.getJob(id);
+    expect(failed).toMatchObject({ attemptsMade: 2, failedReason: 'boom' });
+    await failed?.retry();
+    expect(failed).toMatchObject({ attemptsMade: 0, failedReason: undefined, finishedOn: undefined });
+    await advance(100);
+    expect([runs, await failed?.getState()]).toEqual([4, 'completed']);
+    await queue.close();
+  });
+
+  it('says why a job can not be retried or promoted', async () => {
+    const { queue } = createQueue();
+    const job = await queue.add({});
+    const notFailed = "Couldn't retry job: The job has been already retried or has not failed";
+    await expect(queue.retryJob(job)).rejects.toThrow(notFailed);
+    await expect(job.promote()).rejects.toThrow(`Job ${job.id} is not in a delayed state`);
+    void queue.process(() => new Promise(() => {}));
+    await advance(100);
+    await expect(job.retry()).rejects.toThrow("Couldn't retry job: The job is locked");
+    const removed = await queue.add({}, { delay: HOUR });
+    await removed.remove();
+    await expect(removed.retry()).rejects.toThrow("Couldn't retry job: The job doesn't exist");
+    const closed = queue.close(true);
+    await advance(0);
+    await closed;
+  });
+
+  it('promotes a delayed job', async () => {
+    const { queue } = createQueue();
+    const job = await queue.add({}, { delay: HOUR });
+    await job.promote();
+    expect(await job.getState()).toBe('waiting');
+  });
+
+  it('retries all failed jobs', async () => {
+    const { queue } = createQueue();
+    let broken = true;
+    void queue.process(10, async () => {
+      if (broken) throw new Error('boom');
+    });
+    await queue.addBulk(Array.from({ length: 120 }, () => ({ data: {} })));
+    await advance(2_000);
+    expect(await queue.getFailedCount()).toBe(120);
+    broken = false;
+    await queue.retryJobs({ count: 10 });
+    await advance(2_000);
+    expect(await queue.getCompletedCount()).toBe(120);
+    await queue.close();
+  });
+});
+
 describe('what kiq does not do', () => {
   it.each([
     'empty',
     'clean',
     'obliterate',
-    'retryJobs',
     'removeJobs',
     'getJobLogs',
     'getMetrics',
@@ -886,8 +946,6 @@ describe('what kiq does not do', () => {
 
   it.each([
     'log',
-    'retry',
-    'promote',
     'moveToCompleted',
     'moveToFailed',
     'lockKey',

@@ -202,6 +202,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       settle(lease, ({ mode, delivery: { messageId } }) => mode.requeue({ lease, dedupeKey: messageId })),
 
     remove: async (ref) => rowsFor({ ...ref, option: 'cancelling a job' }).remove(ref),
+    runNow: async (ref) => modeOf(ref.queue).runNow({ ref, rows: rowsFor({ option: 'running a job now' }) }),
     get: async (ref) => rowsFor({ ...ref, option: 'reading a job' }).get(ref),
     counts: async (args) => rowsFor({ ...args, option: 'counting jobs' }).counts(args),
     rateLimit: async (limit) => rowsFor({ option: 'a rate limit' }).rateLimit(limit),

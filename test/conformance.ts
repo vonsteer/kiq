@@ -296,6 +296,48 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(await backend.claim({ queue, max: 5, leaseMs: LONG_LEASE })).toEqual([]);
     });
 
+    it('11b. runs a delayed job early, and keeps the attempts it used', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, opts: { delay: 60_000 } });
+      await backend.add(job);
+      expect(await backend.runNow(job)).toBe(true);
+      expect(await backend.get(job)).toMatchObject({ state: 'waiting', attemptsMade: 0 });
+      const first = await claimOne({ backend, queue });
+      expect(await backend.runNow(job)).toBe(false);
+      await backend.retry({ lease: first, error: 'boom', runAt: Date.now() + 60_000 });
+      expect(await backend.runNow(job)).toBe(true);
+      expect(await backend.runNow(job)).toBe(true);
+      const second = await claimOne({ backend, queue });
+      expect(second).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
+      await backend.complete({ lease: second, result: 1 });
+      expect(await backend.runNow(job)).toBe(false);
+      expect(await backend.runNow({ queue, id: 'missing' })).toBe(false);
+      expect(await backend.claim({ queue, max: 5, leaseMs: LONG_LEASE })).toEqual([]);
+    });
+
+    it('11c. runs a failed job again with all its attempts, and no longer lets it expire', async () => {
+      const queue = await makeQueue();
+      const job = newJob({ queue, data: { to: 'ada' }, opts: { keepFailedMs: 1_000 } });
+      await backend.add(job);
+      const first = await claimOne({ backend, queue });
+      await backend.update({ lease: first, change: { progress: 50 } });
+      await backend.fail({ lease: first, error: 'boom' });
+      expect(await backend.runNow(job)).toBe(true);
+      const again = { data: { to: 'ada' }, progress: 50, attemptsMade: 0, stalledCount: 0 };
+      const record = await backend.get(job);
+      expect(record).toMatchObject({ state: 'waiting', ...again });
+      expect(record).not.toHaveProperty('lastError');
+      expect(record).not.toHaveProperty('finishedAt');
+      expect(await backend.counts({ queue })).toMatchObject({ waiting: 1, failed: 0 });
+      await sleep(1_200);
+      const second = await claimOne({ backend, queue });
+      expect(second).toMatchObject({ stalled: false, job: { ...again, attemptsMade: 1 } });
+      await backend.fail({ lease: second, error: 'bang' });
+      expect(await backend.get(job)).toMatchObject({ state: 'failed', error: 'bang' });
+      await waitUntilMissing(backend, job);
+      expect(await backend.runNow(job)).toBe(false);
+    });
+
     it('12. lists jobs of one state, oldest first', async () => {
       const queue = await makeQueue();
       const at = Date.now();

@@ -16,6 +16,7 @@ import { rateLimit } from './rate-limit.js';
 import { removeOnComplete } from './remove-on-complete.js';
 import { removeWaiting } from './remove-waiting.js';
 import { repeat } from './repeat.js';
+import { runByHand } from './run-by-hand.js';
 import { stalled } from './stalled.js';
 import { timeout } from './timeout.js';
 import { updateAndDiscard } from './update-and-discard.js';
@@ -36,6 +37,7 @@ export const scenarios: Scenario[] = [
   rateLimit,
   repeat,
   removeWaiting,
+  runByHand,
   stalled,
   gracefulClose,
   forcedClose,

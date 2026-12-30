@@ -1,5 +1,6 @@
-import type { AddResult, JobChange, JobRecord, Lease, NewJob } from '../../types.js';
+import type { AddResult, JobChange, JobRecord, JobRef, Lease, NewJob } from '../../types.js';
 import type { Delivery } from './lane.js';
+import type { Rows } from './rows.js';
 
 /** Where the state of a job lives. `light` keeps it in the message, and `tracked` in a DynamoDB row. */
 export interface Mode {
@@ -11,6 +12,7 @@ export interface Mode {
   update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
+  runNow(args: { ref: JobRef; rows: Rows }): Promise<boolean>;
 }
 
 export interface Retry {
