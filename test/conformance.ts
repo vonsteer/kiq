@@ -342,6 +342,20 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(await backend.rateLimit(limit)).toBe(0);
     });
 
+    it('14b. remembers which queues are paused, for every process', async () => {
+      const [first, second] = [await makeQueue(), await makeQueue()];
+      const other = setup.otherProcess ?? backend;
+      const pausedHere = async () =>
+        (await other.pausedQueues()).filter((queue) => [first, second].includes(queue)).sort();
+      expect(await pausedHere()).toEqual([]);
+      for (const queue of [first, second, first]) await backend.setPaused({ queue, paused: true });
+      expect(await pausedHere()).toEqual([first, second].sort());
+      await backend.setPaused({ queue: first, paused: false });
+      expect(await pausedHere()).toEqual([second]);
+      for (const queue of [second, second]) await backend.setPaused({ queue, paused: false });
+      expect(await pausedHere()).toEqual([]);
+    });
+
     it('15. gives every job to exactly one of 5 claimers', async () => {
       const queue = await makeQueue();
       const jobs = Array.from({ length: 200 }, () => newJob({ queue }));

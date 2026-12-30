@@ -37,6 +37,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
   const now = options.now ?? Date.now;
   const entries = options.entries ?? new Map<string, MemoryEntry>();
   const windows = new Map<string, { endsAt: number; used: number }>();
+  const paused = new Set<string>();
   const bell = createBell();
   let sequence = 0;
 
@@ -193,6 +194,13 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       current.used += 1;
       return 0;
     },
+
+    async setPaused({ queue, paused: isPaused }) {
+      if (isPaused) paused.add(queue);
+      else paused.delete(queue);
+    },
+
+    pausedQueues: async () => [...paused],
 
     async nextRunAt({ queue }) {
       return inQueue(queue)

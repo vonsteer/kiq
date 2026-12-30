@@ -7,6 +7,7 @@
 | Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                     | No               |
 | Wait for a result                 | Yes                      | Yes                   | Yes                                     | No               |
 | Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
+| Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
 | `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
 | Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
 
@@ -28,7 +29,7 @@ for (const sql of migrations()) await pool.query(sql);
 
 It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 15, 18 and 19.
 
-Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second one.
+Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second and the third.
 
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 
@@ -243,6 +244,7 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 - One process keeps one receive open per SQS queue, which is about 130,000 requests a month per queue and process when it is idle.
 - The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 queues.
 - `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.
+- With `tracking`, each process that runs workers reads one row every 5 seconds to see which queues are paused. That is about 520,000 small reads a month.
 - Jobs that are sent at the same time share a request. `addBulk` of the Bull and BullMQ layers does this, and `Promise.all` over `kiq.add` does too. If one of them can't be sent, the others still are.
 - SQS leases last whole seconds, 12 hours at most from the time a worker receives the job.
 - A job over a rate limit is sent again, which costs requests. Use rate limits on slow queues.

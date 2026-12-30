@@ -28,7 +28,7 @@
 | Wait for a result                               | `job.finished()` | `waitUntilFinished` | `handle.result()` | [test](../test/kiq.test.ts)                                                                                                          | Polls. `job.finished()` works in `@vonsteer/kiq/bull` |
 | `getJob`, `getJobs`, `getJobCounts`             | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/mixed-states.ts)                                                                        |                                                       |
 | Remove a waiting job                            | Yes              | Yes                 | Yes               | [test](../test/differential/bullmq/scenarios/remove-waiting.ts)                                                                      |                                                       |
-| Pause and resume                                | Yes              | Yes                 | No                |                                                                                                                                      |                                                       |
+| Pause and resume a worker or a queue            | Yes              | Yes                 | Yes               | [test](../test/differential/bull/scenarios/pause.ts), [test](../test/differential/bullmq/scenarios/pause.ts)                         | Other processes pause a queue within 5 s              |
 | Retry or promote by hand                        | Yes              | Yes                 | No                |                                                                                                                                      |                                                       |
 | Job progress                                    | Yes              | Yes                 | Yes               | [test](../test/differential/bull/scenarios/progress.ts), [test](../test/differential/bullmq/scenarios/progress.ts)                   | Only written by the processor of the job              |
 | `job.discard`                                   | Yes              | No                  | Yes               | [test](../test/differential/bull/scenarios/update-and-discard.ts)                                                                    | `ctx.discard()` in a task                             |
@@ -50,6 +50,7 @@ These differences don't throw, so read them before you migrate.
 - Finished jobs expire. Bull and BullMQ keep them until you remove them. kiq keeps completed jobs for 1 day and failed jobs for 7 days. With `@vonsteer/kiq/bullmq`, set `removeOnComplete: { age }` and `removeOnFail: { age }`, in seconds, to change it.
 - Stalled jobs come back when the lease ends (`lockDuration`). Bull and BullMQ need two or three rounds of `stalledInterval`.
 - A forced close gives jobs back at once. Bull and BullMQ wait for the lock to expire, and then report the job as stalled.
+- A paused queue stops within 5 seconds in other processes, and at once in the process that pauses it. Its jobs stay `waiting`, so counts have no `paused` jobs.
 - Schedules live in your code and aren't saved in the storage. Every process that adds one has to remove it: `removeRepeatable` and `removeJobScheduler` only reach the process that calls them.
 
 ### Against Bull
@@ -65,7 +66,7 @@ These differences don't throw, so read them before you migrate.
 - On SQS, priorities need [a queue for each level](backends.md#priorities). Without them, a job with a `priority` is refused.
 - On SQS, rate limit windows follow the clock, so the first one can be shorter. A job over the limit goes to the back of the queue.
 - On SQS, `addBulk` sends its jobs at the same time. If one of them can't be sent, the others still are.
-- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs.
+- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs. Without a table at all, a queue can't be paused either, but a worker can.
 
 ## Options without effect
 

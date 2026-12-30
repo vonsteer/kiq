@@ -128,6 +128,13 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       return Number(await runScript({ client, script: rateLimitScript, key: limitKey, values }));
     },
 
+    async setPaused({ queue, paused }) {
+      if (paused) await client.sadd(`${prefix}:paused`, queue);
+      else await client.srem(`${prefix}:paused`, queue);
+    },
+
+    pausedQueues: () => client.smembers(`${prefix}:paused`),
+
     async nextRunAt({ queue }) {
       return Number((await run('nextRunAt', queue, [])) ?? Number.POSITIVE_INFINITY);
     },

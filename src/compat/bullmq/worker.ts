@@ -56,6 +56,8 @@ export interface WorkerEvents<DataType, ReturnType, NameType extends string> {
   progress: [job: Job<DataType, ReturnType, NameType>, progress: Untyped];
   error: [error: Error];
   ready: [];
+  paused: [];
+  resumed: [];
   closing: [message: string];
   closed: [];
 }
@@ -80,7 +82,19 @@ const SUPPORTED: readonly (keyof WorkerOptions | 'connection')[] = [
 const WorkerBase: RefusingEmitter<WorkerMethod, WorkerStatic> = refusingEmitter({
   methods: WORKER_METHODS,
   statics: WORKER_STATICS,
-  events: ['active', 'completed', 'failed', 'stalled', 'progress', 'error', 'ready', 'closing', 'closed'],
+  events: [
+    'active',
+    'completed',
+    'failed',
+    'stalled',
+    'progress',
+    'error',
+    'ready',
+    'paused',
+    'resumed',
+    'closing',
+    'closed',
+  ],
 });
 
 /** BullMQ's `Worker` on top of kiq. */
@@ -97,6 +111,7 @@ export class Worker<
   readonly #jobs: WeakMap<JobRecord, Job<DataType, ReturnType, NameType>> = new WeakMap();
   #attempts = 0;
   #running = false;
+  #paused = false;
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #closing: Promise<void> | undefined;
 
@@ -142,6 +157,27 @@ export class Worker<
 
   isRunning(): boolean {
     return this.#running;
+  }
+
+  /** Stops taking jobs, and waits for the running ones unless `doNotWaitActive` is set. */
+  async pause(doNotWaitActive = false): Promise<void> {
+    if (this.#paused) return;
+    this.#paused = true;
+    const idle = this.#worker.pause();
+    if (!doNotWaitActive) await idle;
+    this.#safely(() => this.emit('paused'));
+  }
+
+  async resume(): Promise<void> {
+    if (this.#running && !this.#paused) return;
+    this.#paused = false;
+    this.#worker.resume();
+    if (!this.#running) void this.run();
+    this.#safely(() => this.emit('resumed'));
+  }
+
+  isPaused(): boolean {
+    return this.#paused;
   }
 
   async waitUntilReady(): Promise<void> {}

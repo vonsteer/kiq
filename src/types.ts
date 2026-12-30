@@ -90,6 +90,9 @@ export interface Backend {
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
   rateLimit(args: { key: string; max: number; windowMs: number }): Promise<number>;
+  setPaused(args: { queue: string; paused: boolean }): Promise<void>;
+  /** Every queue that is paused. Workers ask for this every few seconds. */
+  pausedQueues(): Promise<string[]>;
   /** When the first waiting or delayed job may start, or `Infinity` without one. Left out if `watch` always tells. */
   nextRunAt?(args: { queue: string }): Promise<number>;
   watch(args: { queue: string }): Watcher;

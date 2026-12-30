@@ -491,22 +491,16 @@ describe('attemptsMade and events', () => {
     await queue.close();
   });
 
-  it.each([
-    'global:completed',
-    'global:failed',
-    'paused',
-    'resumed',
-    'drained',
-    'cleaned',
-    'removed',
-    'duplicated',
-  ])('refuses listeners for %s', (event) => {
-    const { queue } = createQueue();
-    const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: '@vonsteer/kiq/bull' });
-    for (const method of [queue.on, queue.once, queue.addListener]) {
-      expect(() => Reflect.apply(method, queue, [event, () => {}])).toThrow(expected);
-    }
-  });
+  it.each(['global:completed', 'global:failed', 'drained', 'cleaned', 'removed', 'duplicated'])(
+    'refuses listeners for %s',
+    (event) => {
+      const { queue } = createQueue();
+      const expected = new KiqUnsupportedError({ option: `on('${event}')`, by: '@vonsteer/kiq/bull' });
+      for (const method of [queue.on, queue.once, queue.addListener]) {
+        expect(() => Reflect.apply(method, queue, [event, () => {}])).toThrow(expected);
+      }
+    },
+  );
 });
 
 describe('Job', () => {
@@ -756,10 +750,65 @@ describe('a running job', () => {
   });
 });
 
+describe('pause and resume', () => {
+  it('pauses this queue object, waits for its running jobs, and stays paused for new processors', async () => {
+    const { queue } = createQueue();
+    const steps: string[] = [];
+    queue.on('paused', () => steps.push('paused'));
+    queue.on('resumed', () => steps.push('resumed'));
+    void queue.process('a', async () => {
+      steps.push('start');
+      await until(500);
+      steps.push('end');
+    });
+    await queue.add('a', {});
+    await advance(100);
+    const paused = queue.pause(true);
+    await advance(1_000);
+    await paused;
+    void queue.process('b', async () => void steps.push('b'));
+    await queue.add('b', {});
+    await advance(1_000);
+    expect(steps).toEqual(['start', 'end', 'paused']);
+    expect([await queue.isPaused(true), await queue.isPaused()]).toEqual([true, false]);
+    await queue.resume(true);
+    await advance(100);
+    expect(steps.slice(3)).toEqual(['resumed', 'b']);
+    expect(await queue.isPaused(true)).toBe(false);
+    await queue.close();
+  });
+
+  it('does not wait for running jobs when asked not to', async () => {
+    const { queue } = createQueue();
+    void queue.process(() => until(500));
+    const { id } = await queue.add({});
+    await advance(100);
+    await queue.pause(true, true);
+    expect(await (await queue.getJob(id))?.isActive()).toBe(true);
+    await advance(500);
+    await queue.close();
+  });
+
+  it('pauses the queue for everyone', async () => {
+    const { queue, kiq } = createQueue();
+    const seen: unknown[] = [];
+    void queue.process(async (job) => void seen.push(job.data));
+    await advance(10);
+    await queue.pause();
+    expect([await queue.isPaused(), await queue.isPaused(true)]).toEqual([true, false]);
+    expect(await kiq.pausedQueues()).toEqual([queue.name]);
+    await queue.add(['job']);
+    await advance(1_000);
+    expect(seen).toEqual([]);
+    await queue.resume();
+    await advance(100);
+    expect(seen).toEqual([['job']]);
+    await queue.close();
+  });
+});
+
 describe('what kiq does not do', () => {
   it.each([
-    'pause',
-    'resume',
     'empty',
     'clean',
     'obliterate',

@@ -13,7 +13,7 @@ import {
 } from '../src/compat/bullmq/index.js';
 import * as errors from '../src/errors.js';
 import type { Kiq } from '../src/kiq.js';
-import { advance, testKiq } from './helpers.js';
+import { advance, testKiq, until } from './helpers.js';
 
 const NOW = 1_700_000_000_000;
 const MISSING_KIQ = 'pass { kiq: createKiq({ backend }) }';
@@ -684,7 +684,7 @@ describe('Worker', () => {
     expect(() => startWorker(async () => 1, { maxStalledCount: -1 })).toThrow('maxStalledCount must be');
   });
 
-  it.each(['drained', 'paused', 'resumed', 'lockRenewalFailed'])('refuses listeners for %s', (event) => {
+  it.each(['drained', 'lockRenewalFailed'])('refuses listeners for %s', (event) => {
     const worker = startWorker(async () => 1);
     for (const method of ['on', 'once', 'addListener', 'prependListener'] as const) {
       expect(() => Reflect.apply(worker[method], worker, [event, () => {}])).toThrow(
@@ -734,10 +734,8 @@ describe('methods that kiq does not have', () => {
   it('throw an error with the name of the method', async () => {
     const job = await queue.add('a', 1);
     const worker = startWorker(async () => 1);
-    expect(() => queue.pause()).toThrow(unsupported('pause'));
     expect(() => queue.obliterate({ force: true })).toThrow(unsupported('obliterate'));
     expect(() => queue.setGlobalConcurrency(1)).toThrow(unsupported('setGlobalConcurrency'));
-    expect(() => worker.pause()).toThrow(unsupported('pause'));
     expect(() => worker.rateLimit(1)).toThrow(unsupported('rateLimit'));
     expect(() => Worker.RateLimitError()).toThrow(unsupported('RateLimitError'));
     expect(() => job.waitUntilFinished()).toThrow(unsupported('waitUntilFinished'));
@@ -817,4 +815,60 @@ it('keeps the progress and new data of a job for its next attempt', async () => 
   const option = 'updateProgress outside the processor of the job';
   await expect(added.updateProgress(1)).rejects.toEqual(unsupported(option));
   await worker.close();
+});
+
+it('pauses and resumes a worker', async () => {
+  const steps: string[] = [];
+  const worker = startWorker(async () => {
+    steps.push('start');
+    await until(500);
+    steps.push('end');
+  });
+  worker.on('paused', () => steps.push('paused'));
+  worker.on('resumed', () => steps.push('resumed'));
+  await queue.add('a', 1);
+  await advance(100);
+  const paused = worker.pause();
+  await advance(1_000);
+  await paused;
+  await worker.pause();
+  await queue.add('a', 2);
+  await advance(1_000);
+  expect(worker.isPaused()).toBe(true);
+  expect(steps).toEqual(['start', 'end', 'paused']);
+  await worker.resume();
+  await worker.resume();
+  await advance(100);
+  expect(worker.isPaused()).toBe(false);
+  expect(steps.slice(3)).toEqual(['resumed', 'start']);
+  await worker.pause(true);
+  expect(steps.at(-1)).toBe('paused');
+});
+
+it('starts a worker without autorun on resume', async () => {
+  const worker = startWorker(async () => 'done', { autorun: false });
+  const { id } = await queue.add('a', 1);
+  await worker.resume();
+  await advance(100);
+  expect(worker.isRunning()).toBe(true);
+  expect(await (await queue.getJob(String(id)))?.isCompleted()).toBe(true);
+});
+
+it('pauses and resumes a queue for every worker', async () => {
+  const seen: unknown[] = [];
+  const events: string[] = [];
+  queue.on('paused', () => events.push('paused'));
+  queue.on('resumed', () => events.push('resumed'));
+  startWorker(async (job) => seen.push(job.data));
+  await advance(10);
+  await queue.pause();
+  expect(await queue.isPaused()).toBe(true);
+  await queue.add('a', 1);
+  await advance(1_000);
+  expect(seen).toEqual([]);
+  await queue.resume();
+  expect(await queue.isPaused()).toBe(false);
+  await advance(100);
+  expect(seen).toEqual([1]);
+  expect(events).toEqual(['paused', 'resumed']);
 });

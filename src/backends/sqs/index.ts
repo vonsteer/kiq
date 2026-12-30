@@ -206,6 +206,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     counts: async (args) => rowsFor({ ...args, option: 'counting jobs' }).counts(args),
     rateLimit: async (limit) => rowsFor({ option: 'a rate limit' }).rateLimit(limit),
 
+    setPaused: async (args) => rowsFor({ option: 'pausing a queue' }).setPaused(args),
+    pausedQueues: async () => rows?.pausedQueues() ?? [],
+
     async list(args) {
       const option = `listing ${args.state} jobs`;
       return rowsFor(args.state === 'failed' ? { option } : { ...args, option }).list(args);

@@ -46,6 +46,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   readonly #workers: Worker[] = [];
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
   #runsScheduler = false;
+  #paused = false;
 
   constructor(name: string, options: QueueOptions) {
     assertQueueOptions(options);
@@ -98,9 +99,21 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     return this;
   }
 
-  /** Always false, because kiq can't pause a queue. */
-  async isPaused(): Promise<boolean> {
-    return false;
+  /** Pauses the queue everywhere, or only here with `isLocal`, which waits for the running jobs. */
+  async pause(isLocal = false, doNotWaitActive = false): Promise<void> {
+    if (isLocal) await this.#pauseHere(doNotWaitActive);
+    else await this.kiq.pause({ queue: this.name });
+    emitSafely(this, () => this.emit('paused'));
+  }
+
+  async resume(isLocal = false): Promise<void> {
+    if (isLocal) this.#resumeHere();
+    else await this.kiq.resume({ queue: this.name });
+    emitSafely(this, () => this.emit('resumed'));
+  }
+
+  async isPaused(isLocal = false): Promise<boolean> {
+    return isLocal ? this.#paused : (await this.kiq.pausedQueues()).includes(this.name);
   }
 
   /** Waits for running jobs, or gives them back at once with `doNotWaitJobs`. */
@@ -168,8 +181,20 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       },
     });
     this.#workers.push(worker);
+    if (this.#paused) void worker.pause();
     forwardEvents<T>({ worker, queue: this, maxStalledCount, toJob: (record) => this.toJob(record) });
     return worker.start();
+  }
+
+  async #pauseHere(doNotWaitActive: boolean): Promise<void> {
+    this.#paused = true;
+    const idle = Promise.all(this.#workers.map((worker) => worker.pause()));
+    if (!doNotWaitActive) await idle;
+  }
+
+  #resumeHere(): void {
+    this.#paused = false;
+    for (const worker of this.#workers) worker.resume();
   }
 
   #run(ctx: Ctx): Promise<unknown> {

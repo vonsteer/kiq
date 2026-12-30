@@ -18,11 +18,9 @@ const QUEUE_METHODS = [
   'nextRepeatableJob',
   'obliterate',
   'parseClientList',
-  'pause',
   'removeDebounceKey',
   'removeJobs',
   'removeRepeatableByKey',
-  'resume',
   'retryJob',
   'retryJobs',
   'setWorkerName',
@@ -50,9 +48,7 @@ const EVENTS: readonly unknown[] = [
   'drained',
   'duplicated',
   'lock-extension-failed',
-  'paused',
   'removed',
-  'resumed',
 ];
 
 type Unsupported<Name extends string> = Record<Name, (...args: unknown[]) => never>;

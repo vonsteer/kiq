@@ -204,6 +204,8 @@ describe('a light queue', () => {
     const alone = openLight();
     await expect(alone.list({ queue, state: 'failed', limit: 5 })).rejects.toMatchObject(unsupported);
     await expect(alone.rateLimit({ key: queue, max: 1, windowMs: 1_000 })).rejects.toMatchObject(unsupported);
+    await expect(alone.setPaused({ queue, paused: true })).rejects.toMatchObject(unsupported);
+    expect(await alone.pausedQueues()).toEqual([]);
   });
 
   it('puts jobs that are added together in one request', async () => {

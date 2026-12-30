@@ -517,6 +517,7 @@ it('closes at once when a claim fails while it closes', async () => {
   const worker = kiq.worker({ concurrency: 1 });
   const events = recordEvents(worker);
   await worker.start();
+  await advance(0);
   const closed = worker.close();
   reject(new Error('down'));
   await closed;

@@ -5,6 +5,7 @@ import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../.
 import { expiryOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
 import addSql from './add.sql';
+import addPausedQueuesSql from './add-paused-queues.sql';
 import addProgressSql from './add-progress.sql';
 import claimSql from './claim.sql';
 import countsSql from './counts.sql';
@@ -14,9 +15,12 @@ import finishSql from './finish.sql';
 import getSql from './get.sql';
 import listSql from './list.sql';
 import nextRunAtSql from './next-run-at.sql';
+import pauseSql from './pause.sql';
+import pausedQueuesSql from './paused-queues.sql';
 import rateLimitSql from './rate-limit.sql';
 import releaseSql from './release.sql';
 import removeSql from './remove.sql';
+import resumeSql from './resume.sql';
 import retrySql from './retry.sql';
 import updateSql from './update.sql';
 import { postgresWakeUp } from './wake-up.js';
@@ -44,7 +48,7 @@ const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 
 /** The SQL that creates the tables, one string per migration, to run with your own migration tool. */
 export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
-  return [createTablesSql, addProgressSql].map(schemaWriter(schema));
+  return [createTablesSql, addProgressSql, addPausedQueuesSql].map(schemaWriter(schema));
 }
 
 /** Keeps jobs in Postgres. Run `migrations()` first. */
@@ -70,9 +74,12 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
     get: statement(getSql),
     list: statement(listSql),
     nextRunAt: statement(nextRunAtSql),
+    pause: statement(pauseSql),
+    pausedQueues: statement(pausedQueuesSql),
     rateLimit: statement(rateLimitSql),
     release: statement(releaseSql),
     remove: statement(removeSql),
+    resume: statement(resumeSql),
     retry: statement(retrySql),
     update: statement(updateSql),
   };
@@ -199,6 +206,15 @@ export function postgresBackend(options: PostgresBackendOptions): Backend {
       const { rows } = await run.rateLimit([key, now, now + windowMs, max]);
       const window = readObject(rows[0], 'rate limit');
       return readNumber(window, 'used') > max ? readNumber(window, 'ends_at') - now : 0;
+    },
+
+    async setPaused({ queue, paused }) {
+      await (paused ? run.pause([queue]) : run.resume([queue]));
+    },
+
+    async pausedQueues() {
+      const { rows } = await run.pausedQueues([]);
+      return rows.map((row) => readString(readObject(row, 'paused queue'), 'queue'));
     },
 
     async nextRunAt({ queue }) {

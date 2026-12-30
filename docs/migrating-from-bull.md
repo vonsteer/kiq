@@ -7,7 +7,7 @@ Move one queue at a time, with both libraries running side by side.
 kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Search your code for them before you start:
 
 ```sh
-rg -n "\.log\(|\.pause\(|\.resume\(|lifo|backoffStrategies|global:|\.retry\(|\.promote\(|removeOn(Complete|Fail):\s*\d" src
+rg -n "\.log\(|lifo|backoffStrategies|global:|\.retry\(|\.promote\(|removeOn(Complete|Fail):\s*\d" src
 ```
 
 Files as processors don't work either. Pass a function. [Compatibility](compatibility.md) lists every feature.

@@ -33,7 +33,7 @@ interface BulkJob<DataType, NameType> {
 
 const QueueBase: RefusingEmitter<QueueMethod> = refusingEmitter({
   methods: QUEUE_METHODS,
-  events: ['error'],
+  events: ['error', 'paused', 'resumed'],
 });
 
 /** BullMQ's `Queue` on top of kiq. */
@@ -41,7 +41,7 @@ export class Queue<
   DataType = Untyped,
   ReturnType = Untyped,
   NameType extends string = string,
-> extends QueueBase<{ error: [error: Error] }> {
+> extends QueueBase<{ error: [error: Error]; paused: []; resumed: [] }> {
   readonly name: string;
   readonly opts: QueueOptions;
   #startedScheduler = false;
@@ -169,6 +169,21 @@ export class Queue<
   /** Returns whether this process had the scheduler. */
   removeJobScheduler(jobSchedulerId: string): Promise<boolean> {
     return this.opts.kiq.unschedule(this.#scheduleName(jobSchedulerId));
+  }
+
+  /** Stops the workers of every process within 5 seconds. Running jobs go on. */
+  async pause(): Promise<void> {
+    await this.opts.kiq.pause({ queue: this.name });
+    this.emit('paused');
+  }
+
+  async resume(): Promise<void> {
+    await this.opts.kiq.resume({ queue: this.name });
+    this.emit('resumed');
+  }
+
+  async isPaused(): Promise<boolean> {
+    return (await this.opts.kiq.pausedQueues()).includes(this.name);
   }
 
   async waitUntilReady(): Promise<void> {}

@@ -99,6 +99,8 @@ export interface QueueEvents<T> {
   progress: [job: Job<T>, progress: Untyped];
   waiting: [jobId: string, previous: null];
   error: [error: Error];
+  paused: [];
+  resumed: [];
   close: [];
   newListener: [event: string | symbol, listener: unknown];
 }
