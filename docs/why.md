@@ -47,7 +47,7 @@ SQS costs less than two Valkey nodes up to about this many jobs, as an average o
 | 2 × `cache.m7g.large`, $185 a month | One at a time   | 120 million, 45 a second       | 55 million, 20 a second |
 | 2 × `cache.m7g.large`, $185 a month | In groups of 10 | 1.2 billion, 460 a second      | 90 million, 35 a second |
 
-Only the average counts, so peaks cost nothing extra on SQS. A peak of 2,500 jobs a second for 10 minutes is 1.5 million jobs, which cost $0.23 to $2.25. On Valkey, you pay all month for a server that can hold that peak. With DynamoDB, one queue runs about 500 jobs a second at most, so split a busier queue in several.
+Only the average counts, so peaks cost nothing extra on SQS. A peak of 2,500 jobs a second for 10 minutes is 1.5 million jobs, which cost $0.23 to $2.25. On Valkey, you pay all month for a server that can hold that peak. With DynamoDB, split a peak like this over [several queues](#how-fast-each-backend-is).
 
 ### How we counted
 
@@ -61,12 +61,14 @@ Only the average counts, so peaks cost nothing extra on SQS. A peak of 2,500 job
 
 Measured on ECS Fargate in the same region, with jobs that do nothing and servers of the `m7g.large` size:
 
-| Backend           | From sent to started, median | Jobs a second, one worker process |
-| ----------------- | ---------------------------- | --------------------------------- |
-| Valkey            | 1.1 ms                       | 12,000                            |
-| Postgres          | 4 to 5 ms                    | 1,600 to 4,000                    |
-| SQS               | 13 ms                        | 2,500                             |
-| SQS with DynamoDB | 19 ms                        | 500, for all workers of a queue   |
+| Backend           | From sent to started, median | Jobs a second, one worker process              |
+| ----------------- | ---------------------------- | ---------------------------------------------- |
+| Valkey            | 1.1 ms                       | 12,000                                         |
+| Postgres          | 4 to 5 ms                    | 1,600 to 4,000                                 |
+| SQS               | 13 ms                        | 2,500                                          |
+| SQS with DynamoDB | 19 ms                        | 500 for each queue, with any number of workers |
+
+The 500 is a limit for each queue, not for your app. DynamoDB takes 1,000 writes a second for one partition key, and all jobs of a queue share a key. Queues don't share it, so 10 queues have room for about 5,000 jobs a second. We worked that out from the limit and didn't measure it. [Issue 22](https://github.com/vonsteer/kiq/issues/22) is about splitting one busy queue for you.
 
 In the same test, Bull started a job in 1.0 ms and BullMQ in 1.2 ms on Valkey, and they ran 11,000 and 16,000 jobs a second.
 
