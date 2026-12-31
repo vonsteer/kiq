@@ -72,6 +72,26 @@ The 500 is a limit for each queue, not for your app. DynamoDB takes 1,000 writes
 
 In the same test, Bull started a job in 1.0 ms and BullMQ in 1.2 ms on Valkey, and they ran 11,000 and 16,000 jobs a second.
 
+## Monitoring and scaling
+
+SQS sends the numbers you need about a queue to CloudWatch every minute, [at no charge](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html):
+
+| You want to know                   | CloudWatch metric                       |
+| ---------------------------------- | --------------------------------------- |
+| How many jobs wait for a worker    | `ApproximateNumberOfMessagesVisible`    |
+| How long the oldest one has waited | `ApproximateAgeOfOldestMessage`         |
+| How many jobs workers hold         | `ApproximateNumberOfMessagesNotVisible` |
+
+You can set an alarm on them, or [scale an ECS service on the backlog of each task](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-queue.html), without code of your own. This works with and without DynamoDB, because the jobs wait in SQS either way.
+
+The metrics of ElastiCache, RDS and DynamoDB are about the server or the table, such as its memory, CPU or requests. They don't know what a queue is. To scale on a backlog there, you have to run something that reads `kiq.counts` and sends the number to CloudWatch.
+
+Three things to know on SQS:
+
+- Failed jobs aren't in these metrics. Count them with the `failed` event of the worker.
+- Keep at least one worker running. Workers also move delayed jobs and retries to their queue when they are due.
+- Lambda can scale on SQS too, but a kiq worker has to keep running, so run it on a service such as ECS.
+
 ## Which one to pick
 
 | You have                                                           | Use               |
@@ -79,6 +99,7 @@ In the same test, Bull started a job in 1.0 ms and BullMQ in 1.2 ms on Valkey, a
 | Postgres with room to spare                                        | Postgres          |
 | AWS, and traffic with peaks or quiet hours                         | SQS               |
 | The same, and you need to list, count or cancel jobs               | SQS with DynamoDB |
+| AWS, and workers that scale with the backlog                       | SQS               |
 | More jobs than in the table above, or a need for the fastest start | Valkey            |
 
 [Backends](backends.md) has the setup and the limits of each one.
