@@ -42,7 +42,7 @@ Bull and BullMQ need Redis, and pg-boss needs Postgres. With kiq you choose wher
 
 - Two large Redis nodes cost $231 a month, busy or idle. SQS runs the same 10 million jobs for $15, and SQS with DynamoDB for $34.
 - If you already run Postgres and it has room, you can turn off the Redis that only holds jobs.
-- With constant high traffic, Valkey is cheaper than SQS.
+- SQS ran 2,500 jobs a second with one worker process in our tests. Two large Valkey nodes only cost less from about 120 million jobs a month, or 1.2 billion if you send them in groups of 10.
 
 [Why kiq](docs/why.md) has the prices at other volumes, how we counted, and how fast each backend is.
 

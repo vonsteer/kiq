@@ -34,7 +34,20 @@ For SQS, the low number is for jobs that are sent in groups of 10, and the high 
 - **You have two large Redis nodes and 10 million jobs a month.** SQS costs at least $196 a month less, with or without DynamoDB.
 - **You want to stay on Redis.** The same nodes cost 20% less with Valkey, and kiq runs on both.
 
-SQS isn't always cheaper. If you need two `cache.m7g.large` nodes of Valkey anyway, they cost less than SQS from about 120 million jobs a month, or from about 55 million with DynamoDB. If your traffic is small and steady, two small nodes also cost less from about 25 million, or 11 million with DynamoDB. SQS wins when traffic is low, or comes in peaks that would need a big server.
+### When SQS is cheaper
+
+SQS can handle a lot of traffic: one worker process ran 2,500 jobs a second in our tests. The price is what changes. You pay for each job on SQS, and for the size of the server on Valkey.
+
+SQS costs less than two Valkey nodes up to about this many jobs, as an average over the whole month:
+
+| Instead of                          | Jobs sent       | SQS                            | SQS with DynamoDB       |
+| ----------------------------------- | --------------- | ------------------------------ | ----------------------- |
+| 2 × `cache.t4g.small`, $37 a month  | One at a time   | 24 million a month, 9 a second | 11 million, 4 a second  |
+| 2 × `cache.t4g.small`, $37 a month  | In groups of 10 | 240 million, 90 a second       | 18 million, 7 a second  |
+| 2 × `cache.m7g.large`, $185 a month | One at a time   | 120 million, 45 a second       | 55 million, 20 a second |
+| 2 × `cache.m7g.large`, $185 a month | In groups of 10 | 1.2 billion, 460 a second      | 90 million, 35 a second |
+
+Only the average counts, so peaks cost nothing extra on SQS. A peak of 2,500 jobs a second for 10 minutes is 1.5 million jobs, which cost $0.23 to $2.25. On Valkey, you pay all month for a server that can hold that peak. With DynamoDB, one queue runs about 500 jobs a second at most, so split a busier queue in several.
 
 ### How we counted
 
@@ -59,11 +72,11 @@ In the same test, Bull started a job in 1.0 ms and BullMQ in 1.2 ms on Valkey, a
 
 ## Which one to pick
 
-| You have                                               | Use               |
-| ------------------------------------------------------ | ----------------- |
-| Postgres with room to spare                            | Postgres          |
-| AWS, and traffic that is low or comes in peaks         | SQS               |
-| The same, and you need to list, count or cancel jobs   | SQS with DynamoDB |
-| Constant high traffic, or a need for the fastest start | Valkey            |
+| You have                                                           | Use               |
+| ------------------------------------------------------------------ | ----------------- |
+| Postgres with room to spare                                        | Postgres          |
+| AWS, and traffic with peaks or quiet hours                         | SQS               |
+| The same, and you need to list, count or cancel jobs               | SQS with DynamoDB |
+| More jobs than in the table above, or a need for the fastest start | Valkey            |
 
 [Backends](backends.md) has the setup and the limits of each one.
