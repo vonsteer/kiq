@@ -55,12 +55,29 @@ BullModule.registerQueue({ name: 'emails' });
 
 `forRootAsync` and `registerQueueAsync` take `useFactory`, `inject` and `imports`, not `useClass` or `useExisting`.
 
+`getQueueToken` returns a different token than the one of `@nestjs/bull`, so import it from kiq too, also in tests.
+
 ## 5. Run both, one queue at a time
 
 1. Start kiq workers for the queue next to the old ones.
 2. Behind a flag per queue, switch producers to kiq.
 3. Keep the old workers until `waiting`, `delayed` and `active` of the old queue are all 0. Check the longest delay first, because it can be days away.
 4. Remove the old repeat job before its kiq schedule starts, or it runs twice.
+
+With NestJS, import both modules and let one class serve both queues while you move:
+
+```ts
+import * as old from '@nestjs/bull';
+import * as next from '@vonsteer/kiq/nestjs/bull';
+
+@old.Processor('emails')
+@next.Processor('emails')
+class EmailProcessor {
+  @old.Process('welcome')
+  @next.Process('welcome')
+  async welcome(job: { data: Welcome }) {}
+}
+```
 
 ## 6. Watch it
 
