@@ -1,5 +1,6 @@
 import {
-  ChangeMessageVisibilityCommand,
+  ChangeMessageVisibilityBatchCommand,
+  type ChangeMessageVisibilityBatchRequestEntry,
   DeleteMessageBatchCommand,
   type DeleteMessageBatchRequestEntry,
   SendMessageBatchCommand,
@@ -8,7 +9,7 @@ import {
 } from '@aws-sdk/client-sqs';
 import type { JobRecord } from '../../types.js';
 import { createBatcher } from './batcher.js';
-import { encodeDeadLetter, encodeMessage, failureKey, hashOf, type Message } from './message.js';
+import { encodeDeadLetter, encodeMessage, failureKey, groupOf, hashOf, type Message } from './message.js';
 
 export interface Receipt {
   url: string;
@@ -17,7 +18,7 @@ export interface Receipt {
 
 export interface Mail {
   /** Sends a message to the queue its worker reads, or to the delays queue if it is too early. */
-  send(message: Message): Promise<void>;
+  send(message: Message, group?: string): Promise<void>;
   /** Sends a failed job to its dead-letter queue, if it has one. */
   bury(failed: { job: JobRecord; error: string; kind: Message['kind'] }): Promise<void>;
   delete(receipt: Receipt): Promise<void>;
@@ -26,6 +27,7 @@ export interface Mail {
 
 const MAX_DELAY_SECONDS = 900;
 const SEND_LINGER_MS = 5;
+const HIDE_LINGER_MS = 5;
 const DELETE_LINGER_MS = 25;
 
 type Batcher<Entry> = (entry: Entry, bytes?: number) => Promise<void>;
@@ -44,6 +46,12 @@ export function createMail(args: {
       send: (Entries) => client.send(new SendMessageBatchCommand({ QueueUrl, Entries })),
     }),
   );
+  const hiderFor = perUrl((QueueUrl) =>
+    createBatcher<Omit<ChangeMessageVisibilityBatchRequestEntry, 'Id'>>({
+      lingerMs: HIDE_LINGER_MS,
+      send: (Entries) => client.send(new ChangeMessageVisibilityBatchCommand({ QueueUrl, Entries })),
+    }),
+  );
   const deleterFor = perUrl((QueueUrl) =>
     createBatcher<Omit<DeleteMessageBatchRequestEntry, 'Id'>>({
       lingerMs: DELETE_LINGER_MS,
@@ -53,45 +61,41 @@ export function createMail(args: {
 
   function sendNow(args: {
     url: string;
-    message: Pick<Message, 'queue' | 'id' | 'dedupeKey'>;
+    group: string;
+    dedupeKey: string;
     MessageBody: string;
   }): Promise<void> {
-    const { url, message, MessageBody } = args;
+    const { url, group, dedupeKey, MessageBody } = args;
     return senderFor(url)(
-      { MessageBody, MessageGroupId: hashOf(message), MessageDeduplicationId: message.dedupeKey },
+      { MessageBody, MessageGroupId: group, MessageDeduplicationId: dedupeKey },
       Buffer.byteLength(MessageBody),
     );
   }
 
   return {
-    send(message) {
+    send(message, group = groupOf(message)) {
       const MessageBody = encodeMessage(message);
       const waitMs = message.runAt - Date.now();
       if (waitMs > 0) {
         const DelaySeconds = Math.min(Math.floor(waitMs / 1_000), MAX_DELAY_SECONDS);
         return senderFor(delaysUrl)({ MessageBody, DelaySeconds }, Buffer.byteLength(MessageBody));
       }
-      return sendNow({ url: jobsUrl(message), message, MessageBody });
+      return sendNow({ url: jobsUrl(message), group, dedupeKey: message.dedupeKey, MessageBody });
     },
 
     async bury(failed) {
       if (!deadLettersUrl) return;
-      const { job } = failed;
-      const message = { ...job, dedupeKey: failureKey(job) };
-      await sendNow({ url: deadLettersUrl(job.queue), message, MessageBody: encodeDeadLetter(failed) });
+      const { job, kind } = failed;
+      const dedupeKey = failureKey(job);
+      const group = kind === 'tracked' ? dedupeKey : hashOf(job);
+      const url = deadLettersUrl(job.queue);
+      await sendNow({ url, group, dedupeKey, MessageBody: encodeDeadLetter(failed) });
     },
 
     delete: ({ url, handle }) => deleterFor(url)({ ReceiptHandle: handle }),
 
-    async hide({ receipt, ms }) {
-      await client.send(
-        new ChangeMessageVisibilityCommand({
-          QueueUrl: receipt.url,
-          ReceiptHandle: receipt.handle,
-          VisibilityTimeout: Math.ceil(ms / 1_000),
-        }),
-      );
-    },
+    hide: ({ receipt: { url, handle }, ms }) =>
+      hiderFor(url)({ ReceiptHandle: handle, VisibilityTimeout: Math.ceil(ms / 1_000) }),
   };
 }
 

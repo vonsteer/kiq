@@ -1,10 +1,13 @@
+import type { Lease } from '../../types.js';
 import type { Mail } from './mail.js';
 import { addressOf, hashOf } from './message.js';
 import { type Mode, withReceives } from './mode.js';
 import type { Rows } from './rows.js';
 
-/** Trusts the FIFO queue to deliver a job once, and its receive count to tell when a worker died. */
+/** Trusts the FIFO queue to deliver a job once, and its receive count to tell the attempts. */
 export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }): Mode {
+  const changed = new WeakSet<Lease>();
+
   return {
     async add(job) {
       const { id, runAt } = job;
@@ -21,21 +24,30 @@ export function lightMode({ mail, rows }: { mail: Mail; rows: Rows | undefined }
       return {
         job: { ...job, state: 'active', startedAt: Date.now() },
         token: messageId,
-        stalled: receives > 1,
+        stalled: receives > 1 && job.attemptsMade > Math.max(job.opts.attempts ?? 1, 1),
       };
     },
 
-    async requeue({ lease: { job }, dedupeKey, retry }) {
+    hasChanged: (lease) => changed.has(lease),
+
+    /** SQS counts the attempt when it hands the message over again. */
+    postpone: async () => true,
+
+    async resend({ lease: { job }, delivery: { messageId, group }, retry }) {
       const runAt = retry?.runAt ?? job.runAt;
       const next = retry
         ? { ...job, runAt, lastError: retry.error }
         : { ...job, attemptsMade: job.attemptsMade - 1 };
-      await mail.send({ ...addressOf(job), kind: 'light', runAt, dedupeKey, job: next });
+      const message = { ...addressOf(job), kind: 'light', runAt, dedupeKey: messageId, job: next } as const;
+      await mail.send(message, group);
       return true;
     },
 
-    /** The message can't change, so the next one takes the change along with the job. */
-    update: async () => true,
+    /** The message can't change, so the next attempt needs a new one. */
+    async update({ lease }) {
+      changed.add(lease);
+      return true;
+    },
 
     complete: async () => true,
 

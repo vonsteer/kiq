@@ -47,7 +47,7 @@ export function createPoller(args: {
       MaxNumberOfMessages: max,
       WaitTimeSeconds: LONG_POLL_SECONDS,
       VisibilityTimeout: Math.ceil(hiddenMs / 1_000),
-      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp'],
+      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp', 'MessageGroupId'],
     });
     openedAt = Date.now();
     asked += max;

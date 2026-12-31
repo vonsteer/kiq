@@ -7,8 +7,12 @@ export interface Mode {
   add(job: NewJob): Promise<AddResult>;
   /** Returns nothing if this message may not run the job. */
   open(delivery: Delivery): Promise<Lease | null>;
-  /** Sends the message for the next run. Without `retry`, the attempt is given back. */
-  requeue(args: { lease: Lease; dedupeKey: string; retry?: Retry }): Promise<boolean>;
+  /** Whether the message no longer holds what the next attempt needs. */
+  hasChanged(lease: Lease): boolean;
+  /** Ends an attempt whose message stays in the queue for the next one. */
+  postpone(args: { lease: Lease; retry: Retry }): Promise<boolean>;
+  /** Sends a message for the next run. Without `retry`, the attempt is given back. */
+  resend(args: { lease: Lease; delivery: Delivery; retry?: Retry }): Promise<boolean>;
   update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
@@ -20,11 +24,12 @@ export interface Retry {
   runAt: number;
 }
 
-/** The job in a message, with the receives that SQS counted since it was sent. */
+/**
+ * The job in a message, with the receives that SQS counted since it was sent. A failure and a crash look
+ * the same there, but a job that fails its last attempt doesn't come back. So more receives are crashes.
+ */
 export function withReceives({ job, receives }: { job: JobRecord; receives: number }): JobRecord {
-  return {
-    ...job,
-    attemptsMade: job.attemptsMade + receives,
-    stalledCount: job.stalledCount + receives - 1,
-  };
+  const attemptsMade = job.attemptsMade + receives;
+  const crashes = attemptsMade - Math.max(job.opts.attempts ?? 1, 1);
+  return { ...job, attemptsMade, stalledCount: Math.max(job.stalledCount, crashes) };
 }

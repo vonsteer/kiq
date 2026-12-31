@@ -11,6 +11,18 @@ const LOOK_AGAIN_MS = [0, 10, 40, 100, 200];
 const FRESH_MS = 1_000;
 const ADD_TIMEOUT_MS = 30_000;
 const FORGET_MS = 60_000;
+const SOON_MS = 1_000;
+
+function waitFor({
+  claimed,
+  receives,
+}: {
+  claimed: 'missing' | { dueAt: number };
+  receives: number;
+}): number {
+  if (claimed === 'missing') return Math.min(2 ** receives, 30) * 1_000;
+  return Math.max(claimed.dueAt - Date.now(), 0);
+}
 
 /**
  * Keeps a row per job. `add` sends the message before it writes the row, so a crash in between leaves
@@ -28,6 +40,16 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
       claimed = await rows.claim(message);
     }
     return claimed;
+  }
+
+  /** A message can come back early, when its worker died before it hid it. Waits if that is only just. */
+  async function claimWhenDue(delivery: Parameters<typeof claimRow>[0]): Promise<RowClaim> {
+    const claimed = await claimRow(delivery);
+    if (typeof claimed === 'string' || 'job' in claimed) return claimed;
+    const waitMs = claimed.dueAt - Date.now();
+    if (waitMs > SOON_MS) return claimed;
+    await sleep(Math.max(waitMs, 0) + 1);
+    return rows.claim(delivery.message);
   }
 
   async function drop(args: {
@@ -69,21 +91,23 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
       const { message, receipt, receives, sentAt } = delivery;
       if (message.kind !== 'tracked') throw new Error(`queue ${message.queue} is tracked here`);
       await redrive(message);
-      const claimed = await claimRow({ ...delivery, message });
+      const claimed = await claimWhenDue({ ...delivery, message });
       if (claimed === 'outdated' || (claimed === 'missing' && Date.now() - sentAt > FORGET_MS)) {
         await drop({ message, receipt, claimed });
         return null;
       }
-      if (claimed !== 'missing') return claimed;
-      await mail.hide({ receipt, ms: Math.min(2 ** receives, 30) * 1_000 });
+      if (claimed !== 'missing' && 'job' in claimed) return claimed;
+      await mail.hide({ receipt, ms: waitFor({ claimed, receives }) });
       return null;
     },
 
-    async requeue({ lease, dedupeKey, retry }) {
-      const version = randomUUID();
-      const next = { ...addressOf(lease.job), kind: 'tracked', dedupeKey, version } as const;
-      await mail.send({ ...next, runAt: retry?.runAt ?? lease.job.runAt });
-      return rows.requeue({ lease, version, retry });
+    hasChanged: () => false,
+    postpone: (args) => rows.requeue(args),
+
+    /** The group keeps the new message back until the old one is gone, so its row is written by then. */
+    async resend({ lease, delivery: { message, messageId, group }, retry }) {
+      await mail.send({ ...message, dedupeKey: messageId, runAt: retry?.runAt ?? lease.job.runAt }, group);
+      return rows.requeue({ lease, retry });
     },
 
     /** Writes the row first. If the message can't be sent, the caller can run the waiting job again. */

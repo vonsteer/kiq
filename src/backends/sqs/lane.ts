@@ -10,9 +10,14 @@ export interface Delivery {
   message: Message;
   receipt: Receipt;
   messageId: string;
+  /** SQS hands over one message of a group at a time, and holds back the others. */
+  group: string | undefined;
   sentAt: number;
   receives: number;
+  receivedAt: number;
   hiddenUntil: number;
+  /** The last request that extended the lease. */
+  extending?: Promise<void>;
 }
 
 export interface Want {
@@ -121,8 +126,10 @@ function toDelivery(args: { message: SqsMessage; url: string; hiddenUntil: numbe
     message: decodeMessage(Body),
     receipt: { url, handle: ReceiptHandle },
     messageId: MessageId,
+    group: Attributes['MessageGroupId'],
     sentAt: Number(Attributes['SentTimestamp']),
     receives: Number(Attributes['ApproximateReceiveCount']),
+    receivedAt: Date.now(),
     hiddenUntil,
   };
 }
