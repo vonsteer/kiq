@@ -1,4 +1,5 @@
 import { backoffDelay } from '../../backoff.js';
+import { AFTER_CHILDREN } from '../../children.js';
 import { trustTaskType } from '../../codec.js';
 import type { Ctx } from '../../task.js';
 import type { JobRecord, JobRef } from '../../types.js';
@@ -7,7 +8,7 @@ import type { Untyped } from '../untyped.js';
 import { fromKiqOptions, type JobsOptions } from './job-options.js';
 import { type JobState, toBullState } from './job-state.js';
 import type { JobSource } from './queue-options.js';
-import { type RefusingClass, refusingClass, unsupported } from './unsupported.js';
+import { assertSupportedKeys, type RefusingClass, refusingClass, unsupported } from './unsupported.js';
 import type { JobMethod, JobStatic } from './unsupported-methods.js';
 import { JOB_METHODS, JOB_STATICS } from './unsupported-methods.js';
 
@@ -103,8 +104,29 @@ export class Job<DataType = Untyped, ReturnType = Untyped, NameType extends stri
     this.delay = 0;
   }
 
+  /** What the children of this job in a flow returned, under keys like `bull:queue:id`. */
+  async getChildrenValues<Value = Untyped>(): Promise<Record<string, Value>> {
+    const results = await this.#source.opts.kiq.childResults(refTo(this.#source, this.id));
+    return Object.fromEntries(results.map((child) => [bullKey(child), trustTaskType<Value>(child.result)]));
+  }
+
+  /** The children that completed, with what they returned, and the keys of the others. */
+  async getDependencies(opts: object = {}): Promise<{
+    processed: Record<string, Untyped>;
+    unprocessed: string[];
+  }> {
+    assertSupportedKeys({ given: opts, supported: [] });
+    const processed = await this.getChildrenValues();
+    const record = await this.#source.opts.kiq.get(refTo(this.#source, this.id));
+    const keys = (record?.children ?? []).map(bullKey);
+    return { processed, unprocessed: keys.filter((key) => !Object.hasOwn(processed, key)) };
+  }
+
   async getState(): Promise<JobState | 'unknown'> {
-    const state = await this.#source.opts.kiq.handle(refTo(this.#source, this.id)).state();
+    const { kiq } = this.#source.opts;
+    const ref = refTo(this.#source, this.id);
+    const state = await kiq.handle(ref).state();
+    if (state === 'delayed' && (await kiq.get(ref))?.runAt === AFTER_CHILDREN) return 'waiting-children';
     return state ? toBullState({ state, priority: this.priority }) : 'unknown';
   }
 
@@ -176,6 +198,11 @@ export async function removeJob(source: JobSource, id: string): Promise<number> 
   const state = await handle.state();
   if (state === 'completed' || state === 'failed') throw unsupported(`remove() of a ${state} job`);
   return state ? 0 : 1;
+}
+
+/** The Redis key that BullMQ gives a job with its default prefix. */
+function bullKey({ queue, id }: JobRef): string {
+  return `bull:${queue}:${id}`;
 }
 
 function refTo(source: JobSource, id: string): JobRef {

@@ -50,7 +50,9 @@ added AS (
     expires_at = NULL,
     result = NULL,
     progress = NULL,
-    error = NULL
+    error = NULL,
+    parent = NULL,
+    children = NULL
   WHERE existing.expires_at <= $11
   RETURNING id
 )

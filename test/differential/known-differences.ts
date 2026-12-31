@@ -66,6 +66,29 @@ export const knownDifferences: KnownDifference[] = [
       isDeepStrictEqual({ expected, actual }, { expected: [true, false], actual: [true, true] }),
   },
   {
+    name: 'a parent fails when a child fails',
+    comparisons: ['bullmq'],
+    scenarios: ['flow with a child that fails'],
+    reason:
+      'BullMQ leaves the parent waiting for good, unless the child has failParentOnFailure. kiq always fails it, so a flow never hangs, and runs it if the child succeeds later.',
+    explains: ({ path, expected, actual }) =>
+      path === 'jobs.parent.failedReason'
+        ? actual === 'child bad of queue q failed: boom'
+        : (path === 'jobs.parent.state' && expected === 'waiting-children' && actual === 'failed') ||
+          (path === 'counts.failed' && actual === 2) ||
+          (path === 'counts.waiting-children' && actual === 0),
+  },
+  {
+    name: 'jobs that wait for children count as delayed',
+    comparisons: ['bullmq'],
+    scenarios: ['flow with children and grandchildren'],
+    reason:
+      'A job that waits for its children is a delayed job in kiq. To count it apart, kiq would have to read every delayed job. getState and getWaitingChildren do tell them apart.',
+    explains: ({ path, expected, actual }) =>
+      (path === 'observed.counts at first.delayed' && Number(actual) - Number(expected) === 2) ||
+      (path === 'observed.counts at first.waiting-children' && expected === 2 && actual === 0),
+  },
+  {
     name: 'jobs over the rate limit start together in the next window',
     comparisons: ['bull'],
     scenarios: ['rate limit of 4 jobs per second'],

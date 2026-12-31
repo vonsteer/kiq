@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { createBell } from '../../bell.js';
+import { AFTER_CHILDREN, refKey } from '../../children.js';
 import { skipCorrupt } from '../../codec.js';
 import { createRemoteBell } from '../../remote-bell.js';
 import { expiryOf, keepCountOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
+import { createRedisChildren } from './children.js';
 import type { RedisClient } from './client.js';
 import { decodeHash, encodeChange, readList } from './decode.js';
 import { type QueueScript, queueScripts, rateLimitScript, runScript } from './scripts.js';
@@ -44,8 +46,14 @@ export function redisBackend(options: RedisBackendOptions): Backend {
     return Number(await run(name, queue, values)) === 1;
   }
 
-  function finish(args: { ref: JobRef; token: string; opts: JobOptions; ending: Ending }): Promise<boolean> {
-    const { ref, token, opts, ending } = args;
+  function finish(args: {
+    ref: JobRef;
+    token: string;
+    opts: JobOptions;
+    ending: Ending;
+    child?: string;
+  }): Promise<boolean> {
+    const { ref, token, opts, ending, child } = args;
     const { state } = ending;
     const finishedAt = Date.now();
     const expiresAt = Math.min(expiryOf({ opts, state, finishedAt }), Number.MAX_SAFE_INTEGER);
@@ -54,7 +62,8 @@ export function redisBackend(options: RedisBackendOptions): Backend {
         ? ['result', JSON.stringify(ending.result ?? null)]
         : ['error', ending.error];
     const retention = [expiresAt, keepCountOf({ opts, state }) ?? ''];
-    return succeeds('finish', ref.queue, [ref.id, token, state, finishedAt, ...retention, ...outcome]);
+    const values = [ref.id, token, state, finishedAt, ...retention, ...outcome];
+    return succeeds('finish', ref.queue, child === undefined ? values : [...values, child]);
   }
 
   async function claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]> {
@@ -85,15 +94,17 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       keepCounts: true,
       deduplication: true,
       events: true,
+      flows: true,
     },
 
     async add(job) {
-      const { id, queue, runAt, createdAt, opts } = job;
+      const { id, queue, runAt, createdAt, opts, children } = job;
       const order = [runAt, createdAt, opts.priority ?? 0, Date.now()];
       const { deduplication } = opts;
       const dedupe = deduplication ? [deduplication.id] : [];
       if (deduplication?.ttlMs !== undefined) dedupe.push(String(Math.ceil(deduplication.ttlMs)));
-      const values = [id, JSON.stringify(job), ...order, wakeChannel(queue), ...dedupe];
+      const waitsFor = children ? JSON.stringify(children.map(refKey)) : '';
+      const values = [id, JSON.stringify(job), ...order, wakeChannel(queue), waitsFor, ...dedupe];
       const [created, holder] = readList(await run('add', queue, values));
       return { id: String(holder), created: Number(created) === 1 };
     },
@@ -120,7 +131,10 @@ export function redisBackend(options: RedisBackendOptions): Backend {
 
     remove: ({ queue, id }) => succeeds('remove', queue, [id]),
 
-    runNow: ({ queue, id }) => succeeds('runNow', queue, [id, Date.now(), wakeChannel(queue)]),
+    runNow({ queue, id, afterChildren = false }) {
+      const values = [id, Date.now(), wakeChannel(queue), Number(afterChildren), AFTER_CHILDREN];
+      return succeeds('runNow', queue, values);
+    },
 
     async get({ queue, id }) {
       const hash = readList(await run('get', queue, [id, Date.now()]));
@@ -163,6 +177,12 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       },
       subscribe: ({ queue, onMessage }) => subscribe({ channel: `${keysOf(queue)}events`, onMessage }),
     },
+
+    children: createRedisChildren({
+      run,
+      fail: ({ job, child, error }) =>
+        finish({ ref: job, token: '', opts: job.opts, ending: { state: 'failed', error }, child }),
+    }),
 
     async close() {},
   };

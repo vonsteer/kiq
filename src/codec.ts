@@ -1,12 +1,14 @@
 import { KiqCorruptJobError } from './errors.js';
 import type {
   Backoff,
+  ChildRef,
   CustomBackoff,
   Deduplication,
   JobEvent,
   JobOptions,
   JobProgress,
   JobRecord,
+  JobRef,
   JobStatus,
   NewJob,
 } from './types.js';
@@ -112,7 +114,19 @@ function decodeNewJob(fields: Fields): NewJob {
     opts: decodeOptions(fields['opts']),
     runAt: readNumber(fields, 'runAt'),
     createdAt: readNumber(fields, 'createdAt'),
+    ...(isMissing(fields, 'parent') ? {} : { parent: decodeRef(fields['parent']) }),
+    ...(isMissing(fields, 'children') ? {} : { children: decodeChildren(fields['children']) }),
   };
+}
+
+function decodeRef(value: unknown): JobRef {
+  const fields = readObject(value, 'parent');
+  return { queue: readString(fields, 'queue'), id: readString(fields, 'id') };
+}
+
+function decodeChildren(value: unknown): ChildRef[] {
+  if (!Array.isArray(value)) throw new KiqCorruptJobError('children is not a list');
+  return value.map((child) => ({ ...decodeRef(child), name: readString(child, 'name') }));
 }
 
 function decodeProgress(fields: Fields): JobProgress {

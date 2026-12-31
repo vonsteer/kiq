@@ -1,5 +1,6 @@
 import { type BackoffDelay, withJitter } from './backoff.js';
 import { KiqPayloadTooLargeError, KiqTimeoutError, UnrecoverableError } from './errors.js';
+import type { ChildResult, Flows } from './flows.js';
 import { createJobChanges } from './job-changes.js';
 import { type Middleware, runThrough } from './middleware.js';
 import { jsonBytes, type Payloads } from './payload.js';
@@ -23,6 +24,7 @@ export interface RunJobArgs {
   shutdown: AbortSignal;
   backend: Backend;
   payloads: Payloads;
+  flows: Flows;
   middleware: readonly Middleware[];
   log: Logger;
   onActive: (job: JobRecord) => void;
@@ -39,7 +41,7 @@ class LeaseEndedError extends Error {
 
 /** Runs the handler while keeping the lease alive, and says what should happen to the job. */
 export async function runJob(args: RunJobArgs): Promise<Outcome> {
-  const { lease, payloads } = args;
+  const { lease, payloads, flows } = args;
   let { job } = lease;
   const onActive = (loaded: JobRecord): void => {
     job = loaded;
@@ -58,6 +60,7 @@ export async function runJob(args: RunJobArgs): Promise<Outcome> {
     ]);
     const usedBytes = jsonBytes([lease.job.data, lease.job.progress]);
     const stored = await payloads.offload({ ref: lease.job, value: result, usedBytes });
+    await flows.completed({ job: lease.job, result: stored });
     return { kind: 'completed', stored, result };
   } catch (error) {
     const thrown = controller.signal.aborted ? controller.signal.reason : error;
@@ -68,10 +71,14 @@ export async function runJob(args: RunJobArgs): Promise<Outcome> {
 }
 
 async function runHandler(args: RunJobArgs & Pick<Ctx, 'signal' | 'discard'>): Promise<unknown> {
-  const { signal, attempt, log, discard } = args;
+  const { signal, attempt, log, discard, flows } = args;
   const job = await args.payloads.loadRecord(args.lease.job);
   signal.throwIfAborted();
-  const ctx: Ctx = { job, attempt, signal, log, discard, ...createJobChanges({ ...args, job }) };
+  const childResults = (): Promise<ChildResult[]> => flows.results(job);
+  const ctx: Ctx = {
+    ...{ job, attempt, signal, log, discard, childResults },
+    ...createJobChanges({ ...args, job }),
+  };
   args.onActive(job);
   return runThrough(args.middleware, ctx, async () => args.task.handler(job.data, ctx));
 }

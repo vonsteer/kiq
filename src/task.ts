@@ -1,3 +1,4 @@
+import type { ChildResult } from './flows.js';
 import type { JobHandle } from './handle.js';
 import type { JobOptions, JobRecord } from './types.js';
 
@@ -20,6 +21,8 @@ export interface Ctx {
   updateData(data: unknown): Promise<void>;
   /** Stores a value in `job.progress`, which the next attempt can read. */
   updateProgress(progress: unknown): Promise<void>;
+  /** What the children of this job in a flow returned, in the order they were given. */
+  childResults(): Promise<ChildResult[]>;
   /** The job gets no more attempts if this one fails. */
   discard(): void;
 }

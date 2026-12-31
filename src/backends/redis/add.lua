@@ -1,4 +1,4 @@
-local id, body, runAt, createdAt, priority, now, channel, dedupeId, dedupeMs = unpack(ARGV)
+local id, body, runAt, createdAt, priority, now, channel, children, dedupeId, dedupeMs = unpack(ARGV)
 local key = jobKey(id)
 
 local function holderOf(held)
@@ -14,7 +14,7 @@ end
 if isExpired(key, now) then
   local old = redis.call('HMGET', key, 'state', 'member')
   leave(old[1], old[2])
-  redis.call('DEL', key)
+  deleteJob(id)
 end
 if redis.call('EXISTS', key) == 1 then
   return { 0, id }
@@ -42,6 +42,13 @@ local state = isDelayed and 'delayed' or 'waiting'
 
 redis.call('HSET', key, 'job', body, 'state', state, 'member', member, 'priority', priority)
 redis.call('HSET', key, 'runAt', runAt, 'attemptsMade', 0, 'stalledCount', 0)
+if children ~= '' then
+  local names = cjson.decode(children)
+  redis.call('HSET', key, 'waitsFor', #names)
+  for _, child in ipairs(names) do
+    redis.call('HSET', childrenKey(id), child, '')
+  end
+end
 enter(state, member, isDelayed and runAt or priority)
 wake(channel)
 return { 1, id }

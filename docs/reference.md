@@ -19,6 +19,8 @@ Your editor shows the types and a short description of everything here.
 | ------------------------------------------- | -------------------------------------------------------------------------- |
 | `task(name, options?, handler)`             | Registers a handler and returns a [task](tasks.md)                         |
 | `add({ queue, name, data, opts?, meta? })`  | Sends a job by name                                                        |
+| `flow({ task, data, opts?, children? })`    | Sends a job that waits for its children. See [Flows](flows.md)             |
+| `childResults({ queue, id })`               | Reads what the children of a job returned                                  |
 | `handle({ queue, id })`                     | Returns the handle of a job                                                |
 | `get({ queue, id })`                        | Reads a job, or returns `null`                                             |
 | `jobs({ queue, state, limit? })`            | Lists jobs in one state, oldest first. 50 if `limit` is left out           |
@@ -61,6 +63,7 @@ The second argument of a handler.
 | `log`                      | The `logger` of `createKiq`                                           |
 | `updateProgress(progress)` | Saves progress for the next attempt                                   |
 | `updateData(data)`         | Changes the data for the next attempt                                 |
+| `childResults()`           | Reads what the [children](flows.md) of this job returned              |
 | `discard()`                | Allows no more attempts if this one fails                             |
 
 ## `Worker`
@@ -97,6 +100,6 @@ Each has a `code`, so you can check it without the class.
 | `@vonsteer/kiq/s3`            | `s3Payloads`                                       | `@aws-sdk/client-s3`                                                       |
 | `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)   |                                                                            |
 | `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                          |                                                                            |
-| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker`, `QueueEvents`, `Job` of BullMQ  |                                                                            |
+| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker`, `Job`, ... of BullMQ            |                                                                            |
 | `@vonsteer/kiq/nestjs/bull`   | `BullModule`, `Processor`, ... of `@nestjs/bull`   | `@nestjs/common`, `@nestjs/core`                                           |
 | `@vonsteer/kiq/nestjs/bullmq` | `BullModule`, `Processor`, ... of `@nestjs/bullmq` | `@nestjs/common`, `@nestjs/core`                                           |

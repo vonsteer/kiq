@@ -7,7 +7,6 @@ import {
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
 import {
-  FlowProducer,
   Job,
   Queue,
   QueueEvents,
@@ -82,10 +81,6 @@ describe('constructors', () => {
     expect(() => new Queue('q', telemetry)).toThrow(unsupported('telemetry'));
     const lifo = { kiq, defaultJobOptions: { attempts: 2, lifo: true } };
     expect(() => new Queue('q', lifo)).toThrow(unsupported('lifo'));
-  });
-
-  it('do not exist for FlowProducer', () => {
-    expect(() => new FlowProducer({ kiq })).toThrow(unsupported('FlowProducer'));
   });
 });
 

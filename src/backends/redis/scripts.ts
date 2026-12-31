@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import add from './add.lua';
+import childResults from './child-results.lua';
 import claim from './claim.lua';
 import type { RedisClient } from './client.js';
 import counts from './counts.lua';
@@ -10,6 +11,7 @@ import list from './list.lua';
 import nextRunAt from './next-run-at.lua';
 import publish from './publish.lua';
 import rateLimit from './rate-limit.lua';
+import recordChild from './record-child.lua';
 import release from './release.lua';
 import remove from './remove.lua';
 import retry from './retry.lua';
@@ -19,6 +21,7 @@ import update from './update.lua';
 
 export type QueueScript =
   | 'add'
+  | 'childResults'
   | 'claim'
   | 'counts'
   | 'extend'
@@ -27,6 +30,7 @@ export type QueueScript =
   | 'list'
   | 'nextRunAt'
   | 'publish'
+  | 'recordChild'
   | 'release'
   | 'remove'
   | 'retry'
@@ -50,6 +54,7 @@ export const rateLimitScript: Script = script(rateLimit);
 
 export const queueScripts: Record<QueueScript, Script> = {
   add: queueScript(add),
+  childResults: queueScript(childResults),
   claim: queueScript(claim),
   counts: queueScript(counts),
   extend: queueScript(extend),
@@ -58,6 +63,7 @@ export const queueScripts: Record<QueueScript, Script> = {
   list: queueScript(list),
   nextRunAt: queueScript(nextRunAt),
   publish: queueScript(publish),
+  recordChild: queueScript(recordChild),
   release: queueScript(release),
   remove: queueScript(remove),
   retry: queueScript(retry),

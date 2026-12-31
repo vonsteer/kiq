@@ -9,13 +9,23 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { readObject, skipCorrupt } from '../../codec.js';
-import type { Backend, JobChange, JobRecord, JobRef, JobState, Lease, NewJob } from '../../types.js';
+import type {
+  Backend,
+  ChildStore,
+  JobChange,
+  JobRecord,
+  JobRef,
+  JobState,
+  Lease,
+  NewJob,
+} from '../../types.js';
+import { createChildRows } from './children.js';
 import { createDedupeRows, type DedupeRows } from './dedupe.js';
 import { addInput, decodeItem, failedItem, finishedFields, isExpired, jobKey, shorten } from './item.js';
 import type { Retry } from './mode.js';
 import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
-import { ttlAttribute } from './table.js';
+import { createRunNow, type RunNow } from './run-now.js';
 import { type Change, unlessRejected, updateInput } from './update.js';
 
 type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
@@ -26,6 +36,8 @@ export type RowClaim = Lease | 'missing' | 'outdated';
 /** One row per job. The version of a row names the only message that may run the job. */
 export interface Rows extends Pick<Backend, RowMethod> {
   readonly dedupe: DedupeRows;
+  readonly children: ChildStore;
+  readonly runNow: RunNow;
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
   requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
@@ -34,10 +46,8 @@ export interface Rows extends Pick<Backend, RowMethod> {
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   addFailed(args: { job: JobRecord; error: string }): Promise<void>;
   removeFailed(ref: JobRef): Promise<boolean>;
-  runNow(args: JobRef & { version: string }): Promise<JobRecord | null>;
 }
 
-const FINISHED_ATTRIBUTES = ['finishedAt', 'error', 'expiresAtMs', ttlAttribute];
 const STATES: readonly JobState[] = ['waiting', 'delayed', 'active', 'completed', 'failed'];
 
 type Outcome = Parameters<typeof finishedFields>[0]['outcome'];
@@ -61,7 +71,8 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     const fields = finishedFields({ opts: lease.job.opts, outcome });
     if (fields.expiresAtMs <= fields.finishedAt) return deleteHeld({ key, token: lease.token });
     const expected = { token: lease.token };
-    return (await apply({ key, expected, set: fields, remove: ['token', 'version'] })) !== undefined;
+    const remove = ['token', 'version', ...(outcome.state === 'completed' ? ['childResults'] : [])];
+    return (await apply({ key, expected, set: fields, remove })) !== undefined;
   }
 
   async function deleteHeld({ key, token }: { key: Change['key']; token: string }): Promise<boolean> {
@@ -145,6 +156,8 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
 
   return {
     dedupe,
+    children: createChildRows({ dynamo, table, read }),
+    runNow: createRunNow({ read, apply }),
 
     async add({ job, version }) {
       const command = new PutCommand(addInput({ table, job, version }));
@@ -201,21 +214,6 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     },
 
     removeFailed: async (ref) => (await removeIn(ref, ['failed'])) !== undefined,
-
-    async runNow({ version, ...ref }) {
-      const row = await read(ref);
-      if (row === undefined || isExpired(row)) return null;
-      const { state } = decodeItem(row);
-      if (state === 'active' || state === 'completed') return null;
-      const due = { state: 'waiting', version, runAt: Date.now() };
-      const changed = await apply({
-        ...{ key: jobKey(ref), expected: { state } },
-        ...(state === 'failed'
-          ? { set: { ...due, attemptsMade: 0, stalledCount: 0 }, remove: FINISHED_ATTRIBUTES }
-          : { set: due }),
-      });
-      return changed === undefined ? null : decodeItem(changed);
-    },
 
     async get(ref) {
       const row = await read(ref);

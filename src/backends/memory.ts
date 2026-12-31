@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createBell } from '../bell.js';
+import { AFTER_CHILDREN, refKey } from '../children.js';
 import { skipCorrupt } from '../codec.js';
 import { expiryOf, keepCountOf } from '../retention.js';
 import type { Backend, JobRef, JobState, JobStatus, Lease } from '../types.js';
+import { createMemoryChildren } from './memory-children.js';
 import { createMemoryDedupe } from './memory-dedupe.js';
 import {
   byAge,
@@ -10,7 +12,7 @@ import {
   byLastFinished,
   isPending,
   type MemoryEntry,
-  memoryKey,
+  makeDue,
   toRecord,
 } from './memory-entry.js';
 import { createMemoryEvents } from './memory-events.js';
@@ -31,9 +33,9 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
   let sequence = 0;
 
   function find(ref: JobRef): MemoryEntry | undefined {
-    const entry = entries.get(memoryKey(ref));
+    const entry = entries.get(refKey(ref));
     if (!entry || entry.expiresAt > now()) return entry;
-    entries.delete(memoryKey(ref));
+    entries.delete(refKey(ref));
     return undefined;
   }
 
@@ -84,7 +86,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
     const keepCount = keepCountOf({ opts, state: status.state });
     if (!keepCount) return;
     const others = inQueue(queue).filter((other) => other !== entry && other.status.state === status.state);
-    for (const { job } of others.sort(byLastFinished).slice(keepCount - 1)) entries.delete(memoryKey(job));
+    for (const { job } of others.sort(byLastFinished).slice(keepCount - 1)) entries.delete(refKey(job));
   }
 
   return {
@@ -96,6 +98,7 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       keepCounts: true,
       deduplication: true,
       events: true,
+      flows: true,
     },
 
     async add(job) {
@@ -107,8 +110,10 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
         sequence: sequence++,
         leaseUntil: 0,
         expiresAt: Number.POSITIVE_INFINITY,
+        waitsFor: new Set(job.children?.map(refKey)),
+        childResults: new Map(),
       };
-      entries.set(memoryKey(job), entry);
+      entries.set(refKey(job), entry);
       dedupe.hold(entry);
       await bell.ring(job);
       return { id: job.id, created: true };
@@ -165,20 +170,14 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
       const entry = find(ref);
       if (!entry || !isPending(entry)) return false;
       dedupe.release(entry);
-      return entries.delete(memoryKey(ref));
+      return entries.delete(refKey(ref));
     },
 
-    async runNow(ref) {
+    async runNow({ afterChildren = false, ...ref }) {
       const entry = find(ref);
       if (!entry || entry.status.state === 'active' || entry.status.state === 'completed') return false;
-      if (entry.status.state === 'failed') {
-        Object.assign(entry.job, { attemptsMade: 0, stalledCount: 0 });
-        entry.status = { state: 'waiting' };
-      } else {
-        entry.status = { ...entry.status, state: 'waiting' };
-      }
-      entry.job.runAt = now();
-      entry.expiresAt = Number.POSITIVE_INFINITY;
+      if (entry.job.runAt === AFTER_CHILDREN ? entry.waitsFor.size > 0 : afterChildren) return false;
+      makeDue(entry, now());
       await bell.ring(ref);
       return true;
     },
@@ -226,6 +225,10 @@ export function memoryBackend(options: MemoryBackendOptions = {}): Backend {
 
     watch: bell.watch,
     events: createMemoryEvents(),
+    children: createMemoryChildren({
+      find,
+      fail: (entry, error) => finish(entry, { state: 'failed', finishedAt: now(), error }),
+    }),
 
     async close() {},
   };

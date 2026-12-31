@@ -82,7 +82,14 @@ export function fromKiqOptions(opts: JobOptions): JobsOptions {
   return converted;
 }
 
-export function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
+/** The options as BullMQ shows them on a job that was just added. */
+export function toAddedOptions(opts: JobsOptions): JobsOptions {
+  const { backoff } = opts;
+  const converted = backoff === undefined ? {} : { backoff: fromKiqBackoff(toKiqBackoff(backoff)) };
+  return { attempts: 0, ...opts, ...converted };
+}
+
+function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   if (typeof backoff === 'number') return { type: 'fixed', delay: backoff };
   assertSupportedKeys({ given: backoff, supported: ['type', 'delay', 'jitter'], path: 'backoff.' });
   const { type, delay = 0, jitter } = backoff;

@@ -75,10 +75,3 @@ function defineRefusals(target: object, names: readonly string[]): void {
     Object.defineProperty(target, name, { value, configurable: true, writable: true });
   }
 }
-
-/** Not in kiq: its constructor throws. */
-export class FlowProducer {
-  constructor(..._args: unknown[]) {
-    throw unsupported('FlowProducer');
-  }
-}

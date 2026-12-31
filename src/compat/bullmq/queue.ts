@@ -1,10 +1,9 @@
+import { addAll } from '../../add-all.js';
 import type { JobHandle } from '../../handle.js';
-import { addAll } from '../add-all.js';
-import { fromKiqBackoff } from '../custom-backoff.js';
 import { runAllNow } from '../run-all.js';
 import type { Untyped } from '../untyped.js';
 import { Job, removeJob } from './job.js';
-import { type BulkJobOptions, type JobsOptions, toKiqBackoff, toKiqOptions } from './job-options.js';
+import { type BulkJobOptions, type JobsOptions, toAddedOptions, toKiqOptions } from './job-options.js';
 import { QueueGetters } from './queue-getters.js';
 import type { QueueOptions } from './queue-options.js';
 import { type JobSchedulerTemplate, type RepeatOptions, toScheduleOptions } from './scheduler-options.js';
@@ -45,7 +44,7 @@ export class Queue<
   async addBulk(jobs: BulkJob<DataType, NameType>[]): Promise<Job<DataType, ReturnType, NameType>[]> {
     const checked = jobs.map(({ name, data, opts }) => ({ name, data, opts: this.#withDefaults(opts) }));
     for (const { opts } of checked) toKiqOptions(opts, this.opts.kiq.capabilities);
-    return addAll({ kiq: this.opts.kiq, jobs: checked, add: (job) => this.#send(job) });
+    return addAll({ capabilities: this.opts.kiq.capabilities, jobs: checked, add: (job) => this.#send(job) });
   }
 
   /** Returns 1 when the job is gone and 0 when it is running. */
@@ -140,12 +139,11 @@ export class Queue<
       data: data === undefined ? {} : data,
       opts: toKiqOptions(opts, this.opts.kiq.capabilities),
     });
-    const backoff = opts.backoff === undefined ? {} : { backoff: fromKiqBackoff(toKiqBackoff(opts.backoff)) };
     const added = new Job<DataType, ReturnType, NameType>(this, {
       id,
       name,
       data,
-      opts: { attempts: 0, ...opts, ...backoff },
+      opts: toAddedOptions(opts),
     });
     added.timestamp = timestamp;
     return added;

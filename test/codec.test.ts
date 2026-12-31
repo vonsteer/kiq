@@ -34,6 +34,15 @@ it.each([{ id: 'x' }, { id: 'x', ttlMs: 5 }])('reads the deduplication %o', (ded
   expect(decodeJob(job)).toEqual(job);
 });
 
+it('reads the parent and the children of a job in a flow', () => {
+  const [parent, child] = [
+    { queue: 'q', id: 'up' },
+    { queue: 'q', id: 'down', name: 't' },
+  ];
+  const job = { ...stored, parent, children: [child] };
+  expect(decodeJob(job)).toEqual(job);
+});
+
 it('reads the counts of finished jobs to keep', () => {
   const job = { ...stored, opts: { keepCompletedCount: 100, keepFailedCount: 0 } };
   expect(decodeJob(job)).toEqual(job);
@@ -48,6 +57,9 @@ it.each([
   ['unknown state lost', { ...stored, state: 'lost' }],
   ['unknown backoff random', { ...stored, opts: { backoff: { type: 'random', delay: 1 } } }],
   ['name is not a string', { ...stored, opts: { backoff: { type: 'custom' } } }],
+  ['id is not a string', { ...stored, parent: { queue: 'q' } }],
+  ['children is not a list', { ...stored, children: {} }],
+  ['name is not a string', { ...stored, children: [{ queue: 'q', id: 'a' }] }],
 ])('refuses a job when %s', (reason, job) => {
   expect(() => decodeJob(job)).toThrow(KiqCorruptJobError);
   expect(() => decodeJob(job)).toThrow(reason);

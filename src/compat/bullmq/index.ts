@@ -1,6 +1,12 @@
 export { UnrecoverableError } from '../../errors.js';
 export type { Untyped } from '../untyped.js';
 export type { AdvancedOptions, BackoffStrategy } from './backoff-strategy.js';
+export {
+  type FlowJob,
+  FlowProducer,
+  type FlowProducerOptions,
+  type JobNode,
+} from './flow-producer.js';
 export { Job } from './job.js';
 export type {
   BackoffOptions,
@@ -18,7 +24,6 @@ export type {
   JobSchedulerTemplateOptions,
   RepeatOptions,
 } from './scheduler-options.js';
-export { FlowProducer } from './unsupported.js';
 export {
   type Processor,
   type RateLimiterOptions,

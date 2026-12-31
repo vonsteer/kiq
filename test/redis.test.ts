@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Redis } from 'ioredis';
 import { afterAll, expect, it } from 'vitest';
 import { redisBackend } from '../src/backends/redis/index.js';
+import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { createKiq } from '../src/kiq.js';
 import { claimJobs, newJob, runConformance } from './conformance.js';
 import { redisUrl } from './env.js';
@@ -47,6 +48,25 @@ it('frees the deduplication id of a job whose data is gone', async () => {
   await backend.add(newJob({ queue, id: 'gone', opts }));
   await client.del(`${prefix}:{${queue}}:job:gone`);
   expect(await backend.add(newJob({ queue, id: 'next', opts }))).toEqual({ id: 'next', created: true });
+});
+
+it('lets the results of children expire with their parent, and deletes them with it', async () => {
+  const queue = randomUUID();
+  const child = { queue, id: 'child', name: 'step' };
+  const parent = { ...newJob({ queue, id: 'p' }), runAt: AFTER_CHILDREN, children: [child] };
+  const [jobKey, childrenKey] = ['job', 'children'].map((kind) => `${prefix}:{${queue}}:${kind}:p`);
+  if (!jobKey || !childrenKey) throw new Error('no keys');
+  await backend.add(parent);
+  const job = await backend.get(parent);
+  if (!job || !backend.children) throw new Error('nothing was added');
+  await backend.children.failParent({ parent: job, child: refKey(child), error: 'x' });
+  expect(await client.pexpiretime(childrenKey)).toBe(await client.pexpiretime(jobKey));
+  expect(await client.pttl(childrenKey)).toBeGreaterThan(0);
+  await backend.children.record({ parent, child: refKey(child), result: 1 });
+  await backend.runNow({ ...parent, afterChildren: true });
+  expect(await client.pttl(childrenKey)).toBe(-1);
+  await backend.remove(parent);
+  expect(await client.exists(childrenKey)).toBe(0);
 });
 
 it('completes 1,000 jobs exactly once with 5 workers', async () => {

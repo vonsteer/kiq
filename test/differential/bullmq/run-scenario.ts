@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type { Job, Processor, Queue, QueueEvents, QueueOptions, Worker, WorkerOptions } from 'bullmq';
+import type {
+  FlowProducer,
+  Job,
+  Processor,
+  Queue,
+  QueueEvents,
+  QueueOptions,
+  Worker,
+  WorkerOptions,
+} from 'bullmq';
 import {
   type JobIdentity,
   type JobTrace,
@@ -15,6 +24,7 @@ export interface Bench extends Pick<Recorder, 'observe' | 'time'> {
   queue(opts?: Omit<QueueOptions, 'connection'>): Queue;
   worker(processor: Processor, opts?: Omit<WorkerOptions, 'connection'>): Worker;
   queueEvents(): QueueEvents;
+  flowProducer(): FlowProducer;
   /** Cuts a worker off from its backend for good, and ignores it from then on. */
   kill(worker: Worker): void;
   UnrecoverableError: Library['UnrecoverableError'];
@@ -26,10 +36,10 @@ export interface Scenario extends ScenarioInfo {
 
 export async function runScenario(implementation: Implementation, scenario: Scenario): Promise<Trace> {
   const name = `diff-${randomUUID()}`;
-  const { Queue, QueueEvents, Worker, UnrecoverableError } = await implementation.load();
+  const { FlowProducer, Queue, QueueEvents, Worker, UnrecoverableError } = await implementation.load();
   const { startProcess, close } = await implementation.open(name);
   const recorder = recordTrace(scenario);
-  const queues: (Queue | QueueEvents)[] = [];
+  const queues: (Queue | QueueEvents | FlowProducer)[] = [];
   const alive = new Map<Worker, Process>();
   const killed: Worker[] = [];
 
@@ -52,6 +62,11 @@ export async function runScenario(implementation: Implementation, scenario: Scen
       const events = new QueueEvents(name, startProcess().options);
       queues.push(events);
       return events;
+    },
+    flowProducer() {
+      const flows = new FlowProducer(startProcess().options);
+      queues.push(flows);
+      return flows;
     },
     kill(worker) {
       alive.get(worker)?.kill();
@@ -105,7 +120,8 @@ async function readTrace({ queue, recorder }: { queue: Queue; recorder: Recorder
 async function readJob(queue: Queue, { id }: JobIdentity): Promise<JobTrace> {
   const job: Job | undefined = await queue.getJob(id);
   if (!job) return { state: 'gone' };
-  const { attemptsMade, returnvalue, failedReason } = job;
+  const { attemptsMade, returnvalue } = job;
+  const failedReason = job.failedReason?.replaceAll(queue.name, 'q');
   return { state: await job.getState(), attemptsMade, returnvalue, failedReason };
 }
 

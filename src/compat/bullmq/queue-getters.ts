@@ -62,6 +62,10 @@ export abstract class QueueGetters<DataType, ReturnType, NameType extends string
     return this.getJobs('delayed', start, end, true);
   }
 
+  getWaitingChildren(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
+    return this.getJobs('waiting-children', start, end, true);
+  }
+
   getActive(start = 0, end = -1): Promise<Job<DataType, ReturnType, NameType>[]> {
     return this.getJobs('active', start, end, true);
   }

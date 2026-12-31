@@ -10,6 +10,8 @@ const client = new Redis(valkeyUrl);
 const backend = valkeyBackend({ client, prefix });
 
 afterAll(async () => {
+  const keys = await client.keys(`${prefix}:*`);
+  if (keys.length > 0) await client.unlink(...keys);
   await client.quit();
 });
 

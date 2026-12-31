@@ -30,7 +30,7 @@ export function readList(reply: unknown): unknown[] {
   return reply;
 }
 
-function toMap(flat: unknown[]): Map<unknown, unknown> {
+export function toMap(flat: unknown[]): Map<unknown, unknown> {
   const map = new Map<unknown, unknown>();
   for (let i = 0; i < flat.length; i += 2) map.set(flat[i], flat[i + 1]);
   return map;

@@ -1,9 +1,9 @@
+import { addAll } from '../../add-all.js';
 import type { QueueEvents } from '../../events.js';
 import { toError } from '../../run-job.js';
 import type { Ctx } from '../../task.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
 import type { Worker } from '../../worker.js';
-import { addAll } from '../add-all.js';
 import { runAllNow } from '../run-all.js';
 import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
@@ -88,7 +88,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
       if (repeat) throw unsupported('repeat in addBulk');
       return { name: name ?? DEFAULT_JOB_NAME, data, opts: toKiqOptions(opts, this.kiq.capabilities) };
     });
-    return addAll({ kiq: this.kiq, jobs: checked, add: (job) => this.#add(job) });
+    return addAll({ capabilities: this.kiq.capabilities, jobs: checked, add: (job) => this.#add(job) });
   }
 
   /** Each call adds its concurrency to the total of the queue. The promise resolves when the queue closes. */
