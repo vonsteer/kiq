@@ -51,6 +51,7 @@ A `jobId` in a flow can't belong to a job outside of it. `kiq.flow` then throws,
 
 ## Limits
 
+- Workers need version 0.4.2 or later. Update all of them before you send the first flow, because an older worker finishes a child without telling its parent, which then waits until you cancel it.
 - A job with children can't have a `delay`, and no job of a flow can have `deduplication`. Both throw `KiqUnsupportedError`.
 - The results are kept with the parent, and deleted with it. On SQS they are deleted when the parent completes.
 - On SQS, the data of a parent and the results of its children share one DynamoDB row, and must fit in 350,000 bytes together. The list of children takes about 200 bytes for each child. A child whose result doesn't fit fails. For big results, use a [`payloadStore`](big-payloads.md) with a low `thresholdBytes`, such as `1_000`.
