@@ -37,6 +37,3 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 | Payload types                      | Inferred from the handler    | Written by hand | Written by hand        |
 | New jobs reach an idle worker      | At once                      | At once         | By polling or `NOTIFY` |
 | Send inside a database transaction | On Postgres                  | No              | Yes                    |
-| Flows, dashboard                   | No                           | Yes             | Yes                    |
-
-If you need flows or a dashboard, use BullMQ on Redis or pg-boss on Postgres.

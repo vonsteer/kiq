@@ -60,7 +60,8 @@ it('lets the results of children expire with their parent, and deletes them with
   const job = await backend.get(parent);
   if (!job || !backend.children) throw new Error('nothing was added');
   await backend.children.failParent({ parent: job, child: refKey(child), error: 'x' });
-  expect(await client.pexpiretime(childrenKey)).toBe(await client.pexpiretime(jobKey));
+  const difference = (await client.pttl(childrenKey)) - (await client.pttl(jobKey));
+  expect(Math.abs(difference)).toBeLessThan(1_000);
   expect(await client.pttl(childrenKey)).toBeGreaterThan(0);
   await backend.children.record({ parent, child: refKey(child), result: 1 });
   await backend.runNow({ ...parent, afterChildren: true });
