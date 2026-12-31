@@ -403,6 +403,15 @@ describe('a dead-letter queue', () => {
     expect(await backend.fail({ lease, error: 'boom' })).toBe(true);
   }
 
+  async function expectMessages(
+    { queue, dead }: { queue: string; dead: string },
+    counts: [number, number],
+  ): Promise<void> {
+    await expect
+      .poll(async () => [await jobsIn(queue), await setup.messagesIn(urlOf(dead))], { timeout: 20_000 })
+      .toEqual(counts);
+  }
+
   async function expectNothingToRun({ backend, queue }: { backend: Backend; queue: string }): Promise<void> {
     await expect
       .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)])
@@ -439,7 +448,7 @@ describe('a dead-letter queue', () => {
       const second = await claimOne({ backend, queue });
       expect(await setup.messagesIn(urlOf(dead))).toBe(0);
       expect(await backend.fail({ lease: second, error: 'boom' })).toBe(true);
-      expect(await jobsIn(queue)).toBe(0);
+      await expect.poll(() => jobsIn(queue)).toBe(0);
 
       const letter = await redrive({ dead, to: queue });
       expect(letter).toMatchObject({ queue, id: job.id, error: 'boom', job: { data: job.data } });
@@ -455,7 +464,7 @@ describe('a dead-letter queue', () => {
       expect(await redrive({ dead, to: queue })).toMatchObject({ error: 'again' });
       const last = await claimOne({ backend, queue });
       expect(await backend.complete({ lease: last, result: 1 })).toBe(true);
-      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 0]);
+      await expectMessages({ queue, dead }, [0, 0]);
     });
 
     it('keeps the job in its queue when it can not be sent', async () => {
@@ -465,13 +474,13 @@ describe('a dead-letter queue', () => {
       await broken.add(newJob({ queue }));
       const lease = await claimOne({ backend: broken, queue, leaseMs: 1_000 });
       await expect(broken.fail({ lease, error: 'boom' })).rejects.toThrow('failed');
-      expect(await jobsIn(queue)).toBe(1);
+      await expect.poll(() => jobsIn(queue)).toBe(1);
 
       const backend = openBackend({ deadLettersUrl });
       const stalled = await claimOne({ backend, queue });
       expect(stalled).toMatchObject({ stalled: true, job: { attemptsMade: 2 } });
       expect(await backend.fail({ lease: stalled, error: 'stalled' })).toBe(true);
-      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 1]);
+      await expectMessages({ queue, dead }, [0, 1]);
     });
 
     it('gets a job once when the worker crashes right after it sent it', async () => {
@@ -480,13 +489,13 @@ describe('a dead-letter queue', () => {
       await crashing.add(newJob({ queue }));
       const lost = await claimOne({ backend: crashing, queue, leaseMs: 1_000 });
       expect(await crashing.fail({ lease: lost, error: 'boom' }).catch(() => false)).toBe(false);
-      expect(await setup.messagesIn(urlOf(dead))).toBe(1);
+      await expect.poll(() => setup.messagesIn(urlOf(dead))).toBe(1);
 
       const backend = openBackend({ deadLettersUrl });
       await backend.release({ lease: await claimOne({ backend, queue }) });
       const lease = await claimOne({ backend, queue });
       expect(await backend.fail({ lease, error: 'stalled' })).toBe(true);
-      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 1]);
+      await expectMessages({ queue, dead }, [0, 1]);
       await redrive({ dead, to: queue });
       expect(await claimOne({ backend, queue })).toMatchObject({ job: { attemptsMade: 1, stalledCount: 0 } });
     });
@@ -579,6 +588,7 @@ describe('a dead-letter queue', () => {
     await redrive({ dead, to: queue });
     const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now + 90_000);
+    await expect(claimOne({ backend, queue })).rejects.toThrow("failed job gone can't run again");
     await expectNothingToRun({ backend, queue });
   });
 

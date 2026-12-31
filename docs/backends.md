@@ -178,7 +178,7 @@ aws sqs start-message-move-task \
 - A job starts over with all its attempts and no stalls. SQS also starts to count its receives at 1 again.
 - Update all workers to a version with `deadLettersUrl` first. An older one drops the redriven jobs of a tracked queue.
 
-On a queue with `tracking`, a redriven job only runs if its row still holds the same failure. kiq drops the message if you already ran the job again with `runNow()`, if a new job has its id, or if the row is gone. **Rows of failed jobs are deleted after 7 days, so set `keepFailedMs` to more than 14 days.** With `keepFailedMs: 0`, or `removeOnFail: true` in the Bull and BullMQ layers, a redrive never runs the job.
+On a queue with `tracking`, a redriven job only runs if its row still holds the same failure. kiq drops the message if you already ran the job again with `runNow()`, if a new job has its id, or if the row is gone. In the last case the worker emits an `error` about a minute later. **Rows of failed jobs are deleted after 7 days, so set `keepFailedMs` to more than 14 days.** With `keepFailedMs: 0`, or `removeOnFail: true` in the Bull and BullMQ layers, a redrive never runs the job.
 
 On a queue without `tracking`, kiq can't check this. If you run a job with `runNow()` and also redrive it, it runs twice. After a redrive, `kiq.jobs` still lists the old failure until it expires.
 
