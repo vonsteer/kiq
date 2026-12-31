@@ -24,11 +24,13 @@ export interface SqsBackendOptions {
   priorities?: Record<string, readonly number[]>;
   /** One standard queue for the delayed jobs and retries of every kiq queue. */
   delaysUrl: string;
+  /** The FIFO dead-letter queue of a kiq queue. Gets a copy of each job that fails for good. */
+  deadLettersUrl?: (queue: string) => string;
   /** Keeps a row per job in DynamoDB, for everything SQS can't tell. `except` lists queues to leave out. */
   tracking?: { client: DynamoDBClient; table: string; except?: readonly string[] };
 }
 
-/** The attributes of the FIFO queues that `jobsUrl` returns. */
+/** The attributes of the FIFO queues that `jobsUrl` and `deadLettersUrl` return. */
 export const jobsQueueAttributes: Record<string, string> = {
   FifoQueue: 'true',
   DeduplicationScope: 'messageGroup',
@@ -41,9 +43,9 @@ const CLAIM_WAIT_MS = 100;
 
 /** Sends jobs through SQS, and keeps their state in DynamoDB for the queues that are tracked. */
 export function sqsBackend(options: SqsBackendOptions): Backend {
-  const { client, delaysUrl, tracking } = options;
+  const { client, delaysUrl, deadLettersUrl, tracking } = options;
   const levels = createLevels(options);
-  const mail = createMail({ client, jobsUrl: levels.urlOf, delaysUrl });
+  const mail = createMail({ client, jobsUrl: levels.urlOf, delaysUrl, deadLettersUrl });
   const rows = tracking && createRows(tracking);
   const light = lightMode({ mail, rows });
   const tracked = rows && trackedMode({ mail, rows });
@@ -200,7 +202,12 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       heldBy(lease) !== undefined && modeOf(lease.job.queue).update({ lease, change }),
 
     complete: ({ lease, result }) => settle(lease, ({ mode }) => mode.complete({ lease, result })),
-    fail: ({ lease, error }) => settle(lease, ({ mode }) => mode.fail({ lease, error })),
+    fail: ({ lease, error }) =>
+      settle(lease, async ({ mode }) => {
+        const { job } = lease;
+        await mail.bury({ job, error, kind: isTracked(job.queue) ? 'tracked' : 'light' });
+        return mode.fail({ lease, error });
+      }),
     retry: ({ lease, ...retry }) =>
       settle(lease, ({ mode, delivery: { messageId } }) =>
         mode.requeue({ lease, dedupeKey: messageId, retry }),

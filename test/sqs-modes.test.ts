@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
+import {
+  DeleteMessageCommand,
+  ReceiveMessageCommand,
+  SendMessageCommand,
+  type SQSClient,
+} from '@aws-sdk/client-sqs';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
@@ -9,7 +14,7 @@ import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { Queue as BullQueue } from '../src/compat/bull/index.js';
 import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
 import { createKiq, type Kiq } from '../src/kiq.js';
-import type { Backend, Lease } from '../src/types.js';
+import type { Backend, Lease, NewJob } from '../src/types.js';
 import { claimJobs, newJob } from './conformance.js';
 import { aws } from './env.js';
 import { type AwsSetup, createSqsClient, setUpAws } from './sqs-setup.js';
@@ -358,6 +363,256 @@ describe('a flow on SQS', () => {
     expect(lease.job).toMatchObject({ id: parent.id, attemptsMade: 1 });
     expect(await backend.complete({ lease, result: null })).toBe(true);
     await expect.poll(() => jobsIn(parent.queue)).toBe(0);
+  });
+});
+
+describe('a dead-letter queue', () => {
+  const urlOf = (queue: string): string => setup.options.jobsUrl(queue, 0);
+  const without = (queue: string) => ({ tracking: { ...setup.options.tracking, except: [queue] } });
+
+  async function makeDead(): Promise<{ queue: string; dead: string; deadLettersUrl: () => string }> {
+    const [queue, dead] = [await makeQueue(), await makeQueue()];
+    return { queue, dead, deadLettersUrl: () => urlOf(dead) };
+  }
+
+  /** Moves the only dead letter to a queue, as SQS does: as a new message in the same group. */
+  async function redrive({ dead, to }: { dead: string; to: string }) {
+    const from = { QueueUrl: urlOf(dead) };
+    const { Messages = [] } = await setup.sqs.send(
+      new ReceiveMessageCommand({
+        ...{ ...from, MaxNumberOfMessages: 10, WaitTimeSeconds: 1 },
+        MessageSystemAttributeNames: ['MessageGroupId'],
+      }),
+    );
+    expect(Messages).toHaveLength(1);
+    const [{ Body = '', ReceiptHandle, Attributes = {} } = {}] = Messages;
+    await setup.sqs.send(
+      new SendMessageCommand({
+        ...{ QueueUrl: urlOf(to), MessageBody: Body },
+        ...{ MessageGroupId: Attributes.MessageGroupId, MessageDeduplicationId: randomUUID() },
+      }),
+    );
+    await setup.sqs.send(new DeleteMessageCommand({ ...from, ReceiptHandle }));
+    return JSON.parse(Body);
+  }
+
+  async function addAndFail(args: { backend: Backend; job: NewJob }): Promise<void> {
+    const { backend, job } = args;
+    await backend.add(job);
+    const lease = await claimOne({ backend, queue: job.queue });
+    expect(await backend.fail({ lease, error: 'boom' })).toBe(true);
+  }
+
+  async function expectNothingToRun({ backend, queue }: { backend: Backend; queue: string }): Promise<void> {
+    await expect
+      .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)])
+      .toEqual([[], 0]);
+  }
+
+  describe.each([
+    [
+      'tracked',
+      open,
+      (options: Partial<SqsBackendOptions>) => {
+        const breaks: Breaks = ({ command, input }) =>
+          command === 'UpdateItemCommand' && input.includes('finishedAt');
+        return open({ tracking: { client: dynamoFailingOn(breaks), table: setup.table }, ...options });
+      },
+    ],
+    [
+      'light',
+      openLight,
+      (options: Partial<SqsBackendOptions>) => {
+        const { client } = spyOnSqs(({ command }) => command === 'DeleteMessageBatchCommand');
+        return openLight({ client, ...options });
+      },
+    ],
+  ])('of %s jobs', (_, openBackend, openCrashing) => {
+    it('gets each job that fails for good, and a redrive runs it with fresh attempts', async () => {
+      const { queue, dead, deadLettersUrl } = await makeDead();
+      const backend = openBackend({ deadLettersUrl });
+      const job = newJob({ queue, data: { to: 'ada' }, opts: { attempts: 2 } });
+      await backend.add(job);
+      const first = await claimOne({ backend, queue });
+      await backend.retry({ lease: first, error: 'first', runAt: Date.now() });
+      const startedAt = Date.now();
+      const second = await claimOne({ backend, queue });
+      expect(await setup.messagesIn(urlOf(dead))).toBe(0);
+      expect(await backend.fail({ lease: second, error: 'boom' })).toBe(true);
+      expect(await jobsIn(queue)).toBe(0);
+
+      const letter = await redrive({ dead, to: queue });
+      expect(letter).toMatchObject({ queue, id: job.id, error: 'boom', job: { data: job.data } });
+      expect(letter.finishedAt).toBeGreaterThanOrEqual(startedAt);
+      const again = await claimOne({ backend, queue });
+      expect(again).toMatchObject({
+        stalled: false,
+        job: { data: job.data, attemptsMade: 1, stalledCount: 0 },
+      });
+      expect(again.job).not.toHaveProperty('lastError');
+
+      expect(await backend.fail({ lease: again, error: 'again' })).toBe(true);
+      expect(await redrive({ dead, to: queue })).toMatchObject({ error: 'again' });
+      const last = await claimOne({ backend, queue });
+      expect(await backend.complete({ lease: last, result: 1 })).toBe(true);
+      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 0]);
+    });
+
+    it('keeps the job in its queue when it can not be sent', async () => {
+      const { queue, dead, deadLettersUrl } = await makeDead();
+      const { client } = spyOnSqs(({ command, input }) => command.startsWith('Send') && input.includes(dead));
+      const broken = openBackend({ deadLettersUrl, client });
+      await broken.add(newJob({ queue }));
+      const lease = await claimOne({ backend: broken, queue, leaseMs: 1_000 });
+      await expect(broken.fail({ lease, error: 'boom' })).rejects.toThrow('failed');
+      expect(await jobsIn(queue)).toBe(1);
+
+      const backend = openBackend({ deadLettersUrl });
+      const stalled = await claimOne({ backend, queue });
+      expect(stalled).toMatchObject({ stalled: true, job: { attemptsMade: 2 } });
+      expect(await backend.fail({ lease: stalled, error: 'stalled' })).toBe(true);
+      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 1]);
+    });
+
+    it('gets a job once when the worker crashes right after it sent it', async () => {
+      const { queue, dead, deadLettersUrl } = await makeDead();
+      const crashing = openCrashing({ deadLettersUrl });
+      await crashing.add(newJob({ queue }));
+      const lost = await claimOne({ backend: crashing, queue, leaseMs: 1_000 });
+      expect(await crashing.fail({ lease: lost, error: 'boom' }).catch(() => false)).toBe(false);
+      expect(await setup.messagesIn(urlOf(dead))).toBe(1);
+
+      const backend = openBackend({ deadLettersUrl });
+      await backend.release({ lease: await claimOne({ backend, queue }) });
+      const lease = await claimOne({ backend, queue });
+      expect(await backend.fail({ lease, error: 'stalled' })).toBe(true);
+      expect([await jobsIn(queue), await setup.messagesIn(urlOf(dead))]).toEqual([0, 1]);
+      await redrive({ dead, to: queue });
+      expect(await claimOne({ backend, queue })).toMatchObject({ job: { attemptsMade: 1, stalledCount: 0 } });
+    });
+
+    it('runs a job that was redriven to the queue of other jobs', async () => {
+      const { queue, dead, deadLettersUrl } = await makeDead();
+      const other = await makeQueue();
+      const backend = openBackend({ deadLettersUrl });
+      const job = newJob({ queue });
+      await addAndFail({ backend, job });
+      await redrive({ dead, to: other });
+      await openBackend().claim({ queue: other, max: 1, leaseMs: 1_000 });
+      expect(await claimOne({ backend, queue })).toMatchObject({ job: { id: job.id, attemptsMade: 1 } });
+      await expect.poll(() => jobsIn(other)).toBe(0);
+    });
+  });
+
+  it('gets all the data of a big job, and shortens its error', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const backend = openLight({ deadLettersUrl });
+    const data = 'é'.repeat(170_000);
+    await backend.add(newJob({ queue, data }));
+    const lease = await claimOne({ backend, queue });
+    expect(await backend.fail({ lease, error: '\0'.repeat(2_000_000) })).toBe(true);
+    const letter = await redrive({ dead, to: queue });
+    expect(letter.job.data).toBe(data);
+    expect(letter.error).toHaveLength(10_000);
+  });
+
+  it('gets jobs that also stay in the table', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const light = open({ deadLettersUrl, ...without(queue) });
+    const job = newJob({ queue });
+    await addAndFail({ backend: light, job });
+    expect(await light.list({ queue, state: 'failed', limit: 5 })).toMatchObject([{ id: job.id }]);
+    expect(await setup.messagesIn(urlOf(dead))).toBe(1);
+
+    const tracked = await makeDead();
+    const backend = open({ deadLettersUrl: tracked.deadLettersUrl });
+    const kept = newJob({ queue: tracked.queue });
+    await addAndFail({ backend, job: kept });
+    expect(await backend.get(kept)).toMatchObject({ state: 'failed', error: 'boom' });
+  });
+
+  it('is not needed', async () => {
+    const queue = await makeQueue();
+    const { client, count } = spyOnSqs();
+    await addAndFail({ backend: openLight({ client }), job: newJob({ queue }) });
+    expect(count('SendMessageBatchCommand')).toBe(1);
+    expect(await jobsIn(queue)).toBe(0);
+  });
+
+  it('does not run a tracked job that already ran again', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const backend = open({ deadLettersUrl });
+    const job = newJob({ queue });
+    await addAndFail({ backend, job });
+    expect(await backend.runNow(job)).toBe(true);
+    await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 });
+    await redrive({ dead, to: queue });
+    await expectNothingToRun({ backend, queue });
+    expect(await backend.get(job)).toMatchObject({ state: 'completed' });
+  });
+
+  it('does not run a tracked job that failed once more since', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const job = newJob({ queue });
+    await addAndFail({ backend: open({ deadLettersUrl }), job });
+    const backend = open();
+    await backend.runNow(job);
+    await backend.fail({ lease: await claimOne({ backend, queue }), error: 'later' });
+    await redrive({ dead, to: queue });
+    await expectNothingToRun({ backend, queue });
+    expect(await backend.get(job)).toMatchObject({ state: 'failed', error: 'later' });
+  });
+
+  it('does not run a tracked job that is gone, or whose id belongs to a new job', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const backend = open({ deadLettersUrl });
+    const opts = { jobId: 'again', keepFailedMs: 0 };
+    await addAndFail({ backend, job: newJob({ queue, id: 'again', opts }) });
+    await backend.add(newJob({ queue, id: 'again', data: 'new', opts }));
+    await redrive({ dead, to: queue });
+    const lease = await claimOne({ backend, queue });
+    expect(lease.job).toMatchObject({ data: 'new', attemptsMade: 1 });
+    await backend.complete({ lease, result: 1 });
+    await expectNothingToRun({ backend, queue });
+
+    await addAndFail({ backend, job: newJob({ queue, id: 'gone', opts: { keepFailedMs: 0 } }) });
+    await redrive({ dead, to: queue });
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 90_000);
+    await expectNothingToRun({ backend, queue });
+  });
+
+  it('lets a redriven job hold its deduplication id again', async () => {
+    const { queue, dead, deadLettersUrl } = await makeDead();
+    const backend = open({ deadLettersUrl });
+    const opts = { deduplication: { id: 'x' } };
+    const job = newJob({ queue, opts });
+    await addAndFail({ backend, job });
+    await redrive({ dead, to: queue });
+    await claimOne({ backend, queue });
+    expect(await backend.add(newJob({ queue, opts }))).toEqual({ id: job.id, created: false });
+  });
+
+  it('gets the child that failed and not its parent, which runs after the redrive', async () => {
+    const { queue: light, dead, deadLettersUrl } = await makeDead();
+    const steps = await makeQueue();
+    const kiq = createKiq({ backend: open({ deadLettersUrl, ...without(light) }) });
+    const step = vi.fn(async () => 'done').mockRejectedValueOnce(new Error('boom'));
+    const child = kiq.task('step', { queue: light }, step);
+    const all = kiq.task('all', { queue: steps }, async (_: null, ctx) =>
+      (await ctx.childResults()).map(({ result }) => result),
+    );
+    const worker = kiq.worker({ queues: [steps, light], concurrency: 2 });
+    const failed = vi.fn();
+    worker.on('failed', failed);
+    await worker.start();
+    const handle = await kiq.flow({ task: all, data: null, children: [{ task: child, data: undefined }] });
+    await expect.poll(() => failed.mock.calls.length).toBe(1);
+    expect(await handle.state()).toBe('failed');
+    await redrive({ dead, to: light });
+    await expect.poll(() => handle.state()).toBe('completed');
+    expect(await handle.result()).toEqual(['done']);
+    await worker.close();
   });
 });
 

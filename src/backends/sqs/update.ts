@@ -11,7 +11,7 @@ export interface Key {
 export interface Change {
   key: Key;
   /** What the row must hold now. `undefined` means the attribute must be missing. */
-  expected: Record<string, string | undefined>;
+  expected: Record<string, string | number | undefined>;
   set?: Record<string, unknown>;
   add?: Record<string, number>;
   remove?: readonly string[];
