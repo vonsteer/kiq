@@ -21,6 +21,6 @@ export async function takeRateLimit(args: {
     ExpressionAttributeNames: { '#used': 'used', '#ttl': ttlAttribute },
     ExpressionAttributeValues: { ':max': max, ':one': 1, ':ttl': Math.ceil(endsAt / 1_000) },
   });
-  const taken = max > 0 && (await unlessRejected(dynamo.send(command)));
+  const taken = max > 0 && (await unlessRejected(() => dynamo.send(command)));
   return taken ? 0 : endsAt - now;
 }

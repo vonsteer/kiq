@@ -1,3 +1,4 @@
+import type { PutCommandInput } from '@aws-sdk/lib-dynamodb';
 import { decodeJob, parseJson, readNumber, readObject } from '../../codec.js';
 import { expiryOf } from '../../retention.js';
 import type { JobOptions, JobRecord, JobRef, NewJob } from '../../types.js';
@@ -11,7 +12,7 @@ export function jobKey({ queue, id }: JobRef): Key {
   return { pk: `job#${queue}`, sk: id };
 }
 
-export function newItem({ job, version }: { job: NewJob; version: string }): Record<string, unknown> {
+function newItem({ job, version }: { job: NewJob; version: string }): Record<string, unknown> {
   return {
     ...job,
     ...jobKey(job),
@@ -21,6 +22,17 @@ export function newItem({ job, version }: { job: NewJob; version: string }): Rec
     stalledCount: 0,
     version,
     position: nextPosition(job.createdAt),
+  };
+}
+
+/** Writes the row of a new job, unless a job that didn't expire has its id. */
+export function addInput(args: { table: string; job: NewJob; version: string }): PutCommandInput {
+  const { table, job, version } = args;
+  return {
+    TableName: table,
+    Item: newItem({ job, version }),
+    ConditionExpression: 'attribute_not_exists(pk) OR expiresAtMs <= :now OR version = :version',
+    ExpressionAttributeValues: { ':now': Date.now(), ':version': version },
   };
 }
 

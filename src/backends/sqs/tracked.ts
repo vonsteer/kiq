@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sleep } from '../../timers.js';
+import type { Lease } from '../../types.js';
 import type { Delivery } from './lane.js';
 import type { Mail } from './mail.js';
 import { addressOf } from './message.js';
@@ -29,14 +30,22 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
     return claimed;
   }
 
+  async function finished({ job }: Lease): Promise<boolean> {
+    await rows.dedupe.finished(job);
+    return true;
+  }
+
   return {
     async add(job) {
       const { id, runAt } = job;
       if (job.opts.jobId !== undefined && (await rows.get(job))) return { id, created: false };
+      const seen = await rows.dedupe.look(job);
+      if ('heldBy' in seen) return { id: seen.heldBy, created: false };
       const version = randomUUID();
       const sentAt = Date.now();
       await mail.send({ ...addressOf(job), kind: 'tracked', runAt, dedupeKey: version, version });
       if (Date.now() - sentAt > ADD_TIMEOUT_MS) throw new Error(`job ${id} took too long to send`);
+      if (job.opts.deduplication) return rows.dedupe.add({ job, version, seen });
       return { id, created: await rows.add({ job, version }) };
     },
 
@@ -65,12 +74,13 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
       const version = randomUUID();
       const job = await rows.runNow({ ...ref, version });
       if (!job) return false;
+      await rows.dedupe.runsAgain(job);
       await mail.send({ ...addressOf(job), kind: 'tracked', runAt: job.runAt, dedupeKey: version, version });
       return true;
     },
 
     update: (args) => rows.update(args),
-    complete: (args) => rows.complete(args),
-    fail: (args) => rows.fail(args),
+    complete: async (args) => (await rows.complete(args)) && finished(args.lease),
+    fail: async (args) => (await rows.fail(args)) && finished(args.lease),
   };
 }

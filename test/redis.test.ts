@@ -41,6 +41,14 @@ runConformance({
   }),
 });
 
+it('frees the deduplication id of a job whose data is gone', async () => {
+  const queue = randomUUID();
+  const opts = { deduplication: { id: 'x' } };
+  await backend.add(newJob({ queue, id: 'gone', opts }));
+  await client.del(`${prefix}:{${queue}}:job:gone`);
+  expect(await backend.add(newJob({ queue, id: 'next', opts }))).toEqual({ id: 'next', created: true });
+});
+
 it('completes 1,000 jobs exactly once with 5 workers', async () => {
   const queue = 'workers';
   const runs = new Map<number, number>();

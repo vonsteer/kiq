@@ -3,17 +3,14 @@ import type { Pool } from 'pg';
 import { createBell } from '../../bell.js';
 import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
 import { expiryOf, keepCountOf } from '../../retention.js';
-import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
+import type { AddResult, Backend, JobOptions, JobRecord, JobRef, Lease, NewJob } from '../../types.js';
 import addSql from './add.sql';
-import addPausedQueuesSql from './add-paused-queues.sql';
-import addProgressSql from './add-progress.sql';
 import claimSql from './claim.sql';
 import countsSql from './counts.sql';
-import createTablesSql from './create-tables.sql';
+import { postgresDedupe, type Statement } from './dedupe.js';
 import extendSql from './extend.sql';
 import finishSql from './finish.sql';
 import getSql from './get.sql';
-import indexFinishedJobsSql from './index-finished-jobs.sql';
 import listSql from './list.sql';
 import nextRunAtSql from './next-run-at.sql';
 import pauseSql from './pause.sql';
@@ -24,9 +21,12 @@ import removeSql from './remove.sql';
 import resumeSql from './resume.sql';
 import retrySql from './retry.sql';
 import runNowSql from './run-now.sql';
+import { DEFAULT_SCHEMA, schemaWriter } from './schema.js';
 import { type Queryable, trackTransactions } from './transaction.js';
 import updateSql from './update.sql';
 import { postgresWakeUp } from './wake-up.js';
+
+export { migrations } from './schema.js';
 
 export interface PostgresBackendOptions {
   pool: Pool;
@@ -54,16 +54,6 @@ interface Finish {
   error?: string;
 }
 
-const DEFAULT_SCHEMA = 'kiq';
-const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
-
-/** The SQL that creates the tables, one string per migration, to run with your own migration tool. */
-export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
-  return [createTablesSql, addProgressSql, addPausedQueuesSql, indexFinishedJobsSql].map(
-    schemaWriter(schema),
-  );
-}
-
 /** Keeps jobs in Postgres. Run `migrations()` first. */
 export function postgresBackend(options: PostgresBackendOptions): PostgresBackend {
   const { pool, schema = DEFAULT_SCHEMA } = options;
@@ -71,10 +61,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
   const transactions = trackTransactions();
   const wakeUp = options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema, transactions });
 
-  function statement(
-    sql: string,
-    clientOf: () => Queryable = () => pool,
-  ): (values: unknown[]) => Promise<{ rows: unknown[]; changed: boolean }> {
+  function statement(sql: string, clientOf: () => Queryable = () => pool): Statement {
     const text = inSchema(sql);
     return async (values) => {
       const { rows, rowCount } = await clientOf().query(text, values);
@@ -102,6 +89,17 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
     runNow: statement(runNowSql, inTransaction),
     update: statement(updateSql),
   };
+  const dedupe = postgresDedupe({ statement, inTransaction });
+
+  async function store(job: NewJob): Promise<AddResult> {
+    const { queue, id, name, data, meta, opts, runAt, createdAt } = job;
+    const now = Date.now();
+    const state = runAt > now ? 'delayed' : 'waiting';
+    const json = [data, meta, opts].map((value) => JSON.stringify(value));
+    const values = [queue, id, name, ...json, opts.priority ?? 0, state, runAt, createdAt, now];
+    if (opts.deduplication) return dedupe.add({ deduplication: opts.deduplication, values });
+    return { id, created: (await run.add(values)).changed };
+  }
 
   async function finish({ job, token }: HeldJob, { state, result, error }: Finish): Promise<boolean> {
     const finishedAt = Date.now();
@@ -118,6 +116,12 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       keepCountOf({ opts: job.opts, state }) || null,
     ]);
     return changed;
+  }
+
+  async function finishLease(lease: Lease, ending: Finish): Promise<boolean> {
+    const finished = await finish(lease, ending);
+    if (finished) await dedupe.finished(lease.job);
+    return finished;
   }
 
   async function leaseOrFail(row: unknown, token: string): Promise<Lease[]> {
@@ -138,25 +142,13 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
+      deduplication: true,
     },
 
     async add(job) {
-      const now = Date.now();
-      const { changed } = await run.add([
-        job.queue,
-        job.id,
-        job.name,
-        JSON.stringify(job.data),
-        JSON.stringify(job.meta),
-        JSON.stringify(job.opts),
-        job.opts.priority ?? 0,
-        job.runAt > now ? 'delayed' : 'waiting',
-        job.runAt,
-        job.createdAt,
-        now,
-      ]);
-      if (changed) await wakeUp.ring(job);
-      return { id: job.id, created: changed };
+      const added = await store(job);
+      if (added.created) await wakeUp.ring(job);
+      return added;
     },
 
     async claim({ queue, max, leaseMs }) {
@@ -179,7 +171,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    complete: ({ lease, result }) => finish(lease, { state: 'completed', result }),
+    complete: ({ lease, result }) => finishLease(lease, { state: 'completed', result }),
 
     async retry({ lease: { job, token }, error, runAt }) {
       const { changed } = await run.retry([job.queue, job.id, token, runAt, JSON.stringify(error)]);
@@ -187,7 +179,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    fail: ({ lease, error }) => finish(lease, { state: 'failed', error }),
+    fail: ({ lease, error }) => finishLease(lease, { state: 'failed', error }),
 
     async release({ lease: { job, token } }) {
       const { changed } = await run.release([job.queue, job.id, token]);
@@ -195,15 +187,18 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    async remove({ queue, id }) {
-      const { changed } = await run.remove([queue, id]);
+    async remove(ref) {
+      const { rows, changed } = await run.remove([ref.queue, ref.id]);
+      if (changed) await dedupe.removed(ref, rows[0]);
       return changed;
     },
 
     async runNow(ref) {
-      const { changed } = await run.runNow([ref.queue, ref.id, Date.now()]);
-      if (changed) await wakeUp.ring(ref);
-      return changed;
+      const { rows, changed } = await run.runNow([ref.queue, ref.id, Date.now()]);
+      if (!changed) return false;
+      await dedupe.runsAgain(ref, rows[0]);
+      await wakeUp.ring(ref);
+      return true;
     },
 
     async get({ queue, id }) {
@@ -255,11 +250,6 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
 
     async close() {},
   };
-}
-
-function schemaWriter(schema: string): (sql: string) => string {
-  if (!SCHEMA_NAME.test(schema)) throw new RangeError(`invalid schema name ${JSON.stringify(schema)}`);
-  return (sql) => sql.replace(/\bkiq\b/g, `"${schema}"`);
 }
 
 function decodeRow(row: unknown): JobRecord {

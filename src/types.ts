@@ -20,6 +20,13 @@ export interface CustomBackoff {
 
 export type Backoff = BuiltInBackoff | CustomBackoff;
 
+/** Makes `add` return the job that already holds `id` in the queue, and store nothing. */
+export interface Deduplication {
+  id: string;
+  /** Holds the id for this long. If left out, until the job completes, fails for good or is removed. */
+  ttlMs?: number;
+}
+
 /** Options for one job. Times are in milliseconds, and a lower priority runs first. */
 export interface JobOptions {
   jobId?: string;
@@ -34,6 +41,7 @@ export interface JobOptions {
   keepCompletedCount?: number;
   /** The same for failed jobs. */
   keepFailedCount?: number;
+  deduplication?: Deduplication;
 }
 
 /** A job as the producer sends it. */
@@ -82,6 +90,7 @@ export interface BackendCapabilities {
   batchesAdds?: boolean;
   /** Follows `keepCompletedCount` and `keepFailedCount`. */
   keepCounts?: boolean;
+  deduplication?: boolean;
 }
 
 export interface JobRef {

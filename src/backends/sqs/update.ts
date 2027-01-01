@@ -1,4 +1,7 @@
 import type { UpdateCommandInput } from '@aws-sdk/lib-dynamodb';
+import { sleep } from '../../timers.js';
+
+const CONFLICT_WAITS_MS = [10, 40, 100, 200];
 
 export interface Key {
   pk: string;
@@ -39,12 +42,20 @@ export function updateInput({ table, change }: { table: string; change: Change }
   };
 }
 
-export async function unlessRejected<T>(request: Promise<T>): Promise<T | null> {
+/** Sends a write, and returns nothing if its condition failed. Waits for a transaction on the same row. */
+export async function unlessRejected<T>(
+  send: () => Promise<T>,
+  waits: number[] = CONFLICT_WAITS_MS,
+): Promise<T | null> {
   try {
-    return await request;
+    return await send();
   } catch (error) {
-    if (error instanceof Error && error.name === 'ConditionalCheckFailedException') return null;
-    throw error;
+    const name = error instanceof Error && error.name;
+    if (name === 'ConditionalCheckFailedException') return null;
+    const [ms, ...later] = waits;
+    if (name !== 'TransactionConflictException' || ms === undefined) throw error;
+    await sleep(ms);
+    return unlessRejected(send, later);
   }
 }
 

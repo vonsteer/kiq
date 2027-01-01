@@ -4,6 +4,7 @@ local member = heldMember(id, token)
 if not member then
   return 0
 end
+releaseDedupe({ id = id })
 
 local function keepNewest(count)
   local finished = base .. 'finished:' .. state

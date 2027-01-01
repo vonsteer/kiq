@@ -157,6 +157,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       priority: options.priorities !== undefined,
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: MAX_PAYLOAD_BYTES,
+      deduplication: tracking !== undefined,
       batchesAdds: true,
     },
 
@@ -165,6 +166,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
         const by = `the sqs backend without priorities for queue ${job.queue}`;
         throw new KiqUnsupportedError({ option: 'priority', by });
       }
+      if (job.opts.deduplication) rowsFor({ ...job, option: 'deduplication' });
       return modeOf(job.queue).add(job);
     },
 

@@ -129,6 +129,20 @@ describe('Queue.add', () => {
     expect((await queue.getJob('same'))?.data).toBe(1);
   });
 
+  it.each([{ id: 'x' }, { id: 'x', ttl: 5_000 }])('keeps the first job with %o', async (deduplication) => {
+    const first = await queue.add('a', 1, { deduplication });
+    expect((await queue.add('a', 2, { deduplication })).id).toBe(first.id);
+    const stored = await queue.getJob(first.id);
+    expect(stored).toMatchObject({ data: 1, deduplicationId: 'x', opts: { deduplication } });
+    expect(await queue.count()).toBe(1);
+  });
+
+  it('checks the deduplication id like BullMQ', async () => {
+    await expect(queue.add('a', 1, { deduplication: { id: '' } })).rejects.toThrow(
+      'Deduplication id must be provided',
+    );
+  });
+
   it('stores missing data as an empty object', async () => {
     const { id } = await queue.add('a', undefined);
     expect((await queue.getJob(id))?.data).toEqual({});
@@ -153,7 +167,9 @@ describe('Queue.add', () => {
 
   it.each<[string, Record<string, unknown>]>([
     ['lifo', { lifo: true }],
-    ['deduplication', { deduplication: { id: 'x' } }],
+    ['deduplication.extend', { deduplication: { id: 'x', ttl: 5, extend: true } }],
+    ['deduplication.replace', { deduplication: { id: 'x', replace: true } }],
+    ['deduplication.keepLastIfActive', { deduplication: { id: 'x', keepLastIfActive: true } }],
     ['parent', { parent: { id: '1', queue: 'p' } }],
     ['repeat', { repeat: { every: 1 } }],
     ['keepLogs', { keepLogs: 1 }],

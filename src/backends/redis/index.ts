@@ -78,13 +78,18 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
+      deduplication: true,
     },
 
     async add(job) {
       const { id, queue, runAt, createdAt, opts } = job;
       const order = [runAt, createdAt, opts.priority ?? 0, Date.now()];
-      const values = [id, JSON.stringify(job), ...order, wakeChannel(queue)];
-      return { id, created: await succeeds('add', queue, values) };
+      const { deduplication } = opts;
+      const dedupe = deduplication ? [deduplication.id] : [];
+      if (deduplication?.ttlMs !== undefined) dedupe.push(String(Math.ceil(deduplication.ttlMs)));
+      const values = [id, JSON.stringify(job), ...order, wakeChannel(queue), ...dedupe];
+      const [created, holder] = readList(await run('add', queue, values));
+      return { id: String(holder), created: Number(created) === 1 };
     },
 
     claim,

@@ -10,6 +10,7 @@
 | Run a job now                     | Yes                      | Yes                   | Yes                                     | No               |
 | Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
 | Keep the newest finished jobs     | Yes                      | Yes                   | No                                      | No               |
+| `deduplication`                   | Yes                      | Yes                   | Yes                                     | No               |
 | `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
 | Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
 
@@ -31,9 +32,11 @@ for (const sql of migrations()) await pool.query(sql);
 
 It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 15, 18 and 19.
 
-Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second and the third, and version 0.4.2 adds the fourth.
+Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second and the third, and version 0.4.2 adds the fourth and the fifth.
 
 The fourth creates an index on `kiq.jobs`, for [`keepCompletedCount` and `keepFailedCount`](tasks.md#keep-the-newest-jobs). Postgres blocks writes to the table while it builds the index. If you keep many jobs, first create the same index yourself with `CREATE INDEX CONCURRENTLY`. The migration then does nothing.
+
+The fifth creates the table `kiq.deduplications`, for [`deduplication`](tasks.md#send-a-job-only-once).
 
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 
@@ -98,7 +101,7 @@ SQS carries the jobs. `tracking` also keeps a row per job in DynamoDB, and `exce
 
 ### Choose what to track
 
-A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them and run them again with `handle.runNow()`.
+A queue without tracking costs less, because it makes no DynamoDB requests for a job that succeeds. The whole job travels in the message. `kiq.get`, `kiq.counts`, `handle.cancel()`, `handle.result()`, `deduplication` and a rate limit throw `KiqUnsupportedError`, and so does `kiq.jobs` for every state except `failed`. If you set `tracking`, failed jobs of the queues in `except` are still written to the table, so you can list them and run them again with `handle.runNow()`.
 
 Track the queues where you need any of these, or where a `jobId` must stay unique for longer than 5 minutes. Without tracking, `unschedule` stops a schedule, but the next slot is already queued and still runs once.
 
@@ -281,6 +284,7 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 - `worker.close()` waits for the open receives, up to 10 seconds, while running jobs finish. Without the wait, SQS would hand the next jobs to the closed worker and hide them until the lease ends.
 - Keep the FIFO throughput limit on `perQueue`. SQS then takes 300 requests of each kind a second, with up to 10 jobs in a request. That was about 3,000 jobs a second in our tests, for all workers of the queue together. With `perMessageGroupId` it takes more, but after a burst of 10,000 jobs we saw SQS deliver the next jobs seconds late, some after more than a minute. If your queues use it, change the setting. The queue keeps its jobs.
 - A queue with `tracking` runs about 500 jobs a second at most, and more workers don't help. Its rows share one DynamoDB partition key, which takes 1,000 writes a second, and each job needs two after it is added. Split a busier queue in several, or don't track it.
+- A job with `deduplication` writes a second small row in the same DynamoDB transaction, so adding it costs about four times the write units, and finishing it one more write.
 - When SQS throttles, kiq sends messages again for about 6 seconds before the call fails.
 - The AWS SDK opens 50 connections per client by default. Raise `maxSockets` if a process works on more than about 40 quiet queues or 8 busy ones.
 - `kiq.counts` and `kiq.jobs` read every row that the queue keeps, payloads included. On a queue that you count often, set `keepCompletedMs: 0` or a short time.

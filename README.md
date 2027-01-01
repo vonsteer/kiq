@@ -98,6 +98,7 @@ await pool.end();
 | [Retries with backoff and jitter](docs/retries.md)                  | `{ attempts: 5, backoff: { type: 'exponential', delay: 1_000 } }` |
 | [Delays](docs/tasks.md#send-a-job)                                  | `task.kiq(data, { delay: 60_000 })`                               |
 | [Send a job only once](docs/tasks.md#send-a-job-only-once)          | `task.kiq(data, { jobId: 'welcome:42' })`                         |
+| [Only one job at a time](docs/tasks.md#send-a-job-only-once)        | `task.kiq(data, { deduplication: { id: 'refresh' } })`            |
 | [Priorities](docs/tasks.md#send-a-job)                              | `task.kiq(data, { priority: 1 })`                                 |
 | [Keep the newest finished jobs](docs/tasks.md#keep-the-newest-jobs) | `task.kiq(data, { keepCompletedCount: 100 })`                     |
 | [Results, cancel and run now](docs/tasks.md#follow-a-job)           | `await handle.result()`                                           |
