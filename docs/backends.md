@@ -74,6 +74,10 @@ While a worker runs, the backend opens a second connection to subscribe. Set `wa
 
 ## SQS
 
+```sh
+npm install @vonsteer/kiq @aws-sdk/client-sqs @aws-sdk/lib-dynamodb
+```
+
 ```ts
 import { sqsBackend } from '@vonsteer/kiq/sqs';
 
