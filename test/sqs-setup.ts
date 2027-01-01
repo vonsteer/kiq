@@ -50,10 +50,15 @@ export function connectAws(name: string): AwsSetup {
   const delays = `kiq-test-delays-${name}`;
   const jobsUrl = (queue: string, level = 0): string => urlOf(`${nameOf(queue, level)}.fifo`);
   return {
-    options: { client: sqs, jobsUrl, delaysUrl: urlOf(delays), tracking: { client: dynamo, table } },
+    options: {
+      client: sqs,
+      jobsUrl,
+      delaysUrl: urlOf(delays),
+      tracking: { client: dynamo, table, keepCounts: true },
+    },
     ...{ sqs, dynamo, table },
     async create() {
-      await dynamo.send(new CreateTableCommand(tableDefinition(table)));
+      await dynamo.send(new CreateTableCommand(tableDefinition(table, { keepCounts: true })));
       await sqs.send(new CreateQueueCommand({ QueueName: delays }));
       await waitUntilTableExists({ client: dynamo, minDelay: 1, maxWaitTime: 60 }, { TableName: table });
     },

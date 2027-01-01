@@ -3,6 +3,7 @@ import { parseJson, readObject } from '../../codec.js';
 import { UnrecoverableError } from '../../errors.js';
 import type { ChildStore, JobRef } from '../../types.js';
 import { finishedFields, jobKey, MAX_PAYLOAD_BYTES } from './item.js';
+import type { KeepNewest } from './newest.js';
 import { unlessRejected, updateInput } from './update.js';
 
 /** Keeps the results of children in the row of their parent, which can hold 400 KB. */
@@ -10,8 +11,9 @@ export function createChildRows(args: {
   dynamo: DynamoDBDocumentClient;
   table: string;
   read(ref: JobRef): Promise<unknown>;
+  keepNewest: KeepNewest;
 }): ChildStore {
-  const { dynamo, table, read } = args;
+  const { dynamo, table, read, keepNewest } = args;
 
   return {
     async record({ parent, child, result }) {
@@ -36,7 +38,7 @@ export function createChildRows(args: {
     },
 
     async failParent({ parent, child, error }) {
-      const set = finishedFields({ opts: parent.opts, outcome: { state: 'failed', error } });
+      const set = finishedFields({ job: parent, outcome: { state: 'failed', error } });
       const change = { key: jobKey(parent), expected: { state: 'delayed' }, set, remove: ['version'] };
       const input = updateInput({ table, change });
       const command = new UpdateCommand({
@@ -44,7 +46,9 @@ export function createChildRows(args: {
         ConditionExpression: `${input.ConditionExpression} AND contains(waitsFor, :child)`,
         ExpressionAttributeValues: { ...input.ExpressionAttributeValues, ':child': child },
       });
-      return (await unlessRejected(() => dynamo.send(command))) !== null;
+      if (!(await unlessRejected(() => dynamo.send(command)))) return false;
+      await keepNewest({ job: parent, state: 'failed' });
+      return true;
     },
 
     async results(ref) {

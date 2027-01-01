@@ -1,20 +1,20 @@
 # Backends
 
-|                                   | Postgres                 | Redis or Valkey       | SQS with DynamoDB                       | SQS alone        |
-| --------------------------------- | ------------------------ | --------------------- | --------------------------------------- | ---------------- |
-| Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together | 350,000 bytes    |
-| Priorities                        | Yes                      | Yes                   | By level                                | By level         |
-| Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                     | No               |
-| Wait for a result                 | Yes                      | Yes                   | Yes                                     | No               |
-| Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
-| Run a job now                     | Yes                      | Yes                   | Yes                                     | No               |
-| Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
-| Keep the newest finished jobs     | Yes                      | Yes                   | No                                      | No               |
-| `deduplication`                   | Yes                      | Yes                   | Yes                                     | No               |
-| [Events](events.md)               | Yes                      | Yes                   | No                                      | No               |
-| [Flows](flows.md)                 | Yes                      | Yes                   | Yes                                     | No               |
-| `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
-| Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
+|                                   | Postgres                 | Redis or Valkey       | SQS with DynamoDB                            | SQS alone        |
+| --------------------------------- | ------------------------ | --------------------- | -------------------------------------------- | ---------------- |
+| Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together      | 350,000 bytes    |
+| Priorities                        | Yes                      | Yes                   | By level                                     | By level         |
+| Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                          | No               |
+| Wait for a result                 | Yes                      | Yes                   | Yes                                          | No               |
+| Rate limits                       | Yes                      | Yes                   | Yes                                          | No               |
+| Run a job now                     | Yes                      | Yes                   | Yes                                          | No               |
+| Pause a queue                     | Yes                      | Yes                   | Yes                                          | No               |
+| Keep the newest finished jobs     | Yes                      | Yes                   | [Opt-in](#keep-the-newest-jobs), costs extra | No               |
+| `deduplication`                   | Yes                      | Yes                   | Yes                                          | No               |
+| [Events](events.md)               | Yes                      | Yes                   | No                                           | No               |
+| [Flows](flows.md)                 | Yes                      | Yes                   | Yes                                          | No               |
+| `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                        | For 5 minutes    |
+| Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                                 | Workers, at once |
 
 All of them have retries, schedules and delays of any length, and start a new job at once if a worker is idle. The same test suite, `test/conformance.ts`, runs on all of them. SQS runs it with DynamoDB.
 
@@ -443,6 +443,54 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 - A job over a rate limit is sent again, which costs requests. Use rate limits on slow queues.
 - Rate limit windows follow the clock, so the first one can be shorter.
 
+### Keep the newest jobs
+
+`keepCompletedCount` and `keepFailedCount`, or a count in `removeOnComplete` and `removeOnFail` of the Bull and BullMQ layers, are off on SQS. They need an index and cost extra on each job. Keeping jobs by age is free, because DynamoDB TTL deletes them, so use `keepCompletedMs` and `keepFailedMs` if that is enough.
+
+To turn the counts on, add the index to the table and set `keepCounts`:
+
+```ts
+sqsBackend({ ..., tracking: { client: dynamo, table: 'jobs', keepCounts: true } });
+```
+
+```hcl
+resource "aws_dynamodb_table" "jobs" {
+  # everything from the example above, and:
+
+  attribute {
+    name = "keptIn"
+    type = "S"
+  }
+
+  attribute {
+    name = "finishedAt"
+    type = "N"
+  }
+
+  global_secondary_index {
+    name               = "kept"
+    hash_key           = "keptIn"
+    range_key          = "finishedAt"
+    projection_type    = "INCLUDE"
+    non_key_attributes = ["expiresAtMs"]
+  }
+}
+```
+
+In tests, `tableDefinition('jobs', { keepCounts: true })` has the index. You can add it to a table that is in use. Wait until it is active before you set `keepCounts`.
+
+**Extra permission.** Workers need `dynamodb:Query` on `<table ARN>/index/kept`.
+
+**Extra cost.** Each finished job with a count costs three more writes: one to add it to the index, and two to delete an old job from the table and the index. In `us-east-1` that is about $1.90 for each million jobs of up to 1 KB, on top of about $3.40 for the job itself. Deleting a bigger job costs one write for each KB. Jobs without a count cost nothing extra.
+
+**Fewer jobs a second.** The deletes use the same partition key as the other writes of a queue. We expect about 330 jobs a second for each queue instead of 500. That follows from the DynamoDB limit, we didn't measure it.
+
+It also works a little differently from the other backends:
+
+- Only jobs that set a count are counted and deleted. Older ones, and jobs without a count, go by age.
+- With a count over 10, only some jobs look for old ones, so a queue usually keeps up to about a tenth more.
+- If the index or the permission is missing, jobs still finish, and the worker emits an `error`.
+
 ## S3 payloads
 
 ```ts
@@ -463,14 +511,15 @@ A payload over `thresholdBytes` (200,000 if left out), or one that doesn't fit i
 
 Grant only these actions, on only these resources:
 
-| For                                 | Actions                                                                             | Resources                         |
-| ----------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------- |
-| SQS, producers                      | `sqs:SendMessage`                                                                   | Each queue and the delays queue   |
-| SQS, workers                        | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`     | Each queue and the delays queue   |
-| SQS, workers, with `deadLettersUrl` | `sqs:SendMessage`                                                                   | Each dead-letter queue            |
-| SQS, to start a redrive             | `sqs:StartMessageMoveTask`, `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Each dead-letter queue            |
-| SQS, to start a redrive             | `sqs:SendMessage`                                                                   | Each queue you redrive to         |
-| DynamoDB                            | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                  | The table                         |
-| S3 payloads                         | `s3:PutObject`, `s3:GetObject`                                                      | `arn:aws:s3:::<bucket>/<prefix>*` |
+| For                                  | Actions                                                                             | Resources                         |
+| ------------------------------------ | ----------------------------------------------------------------------------------- | --------------------------------- |
+| SQS, producers                       | `sqs:SendMessage`                                                                   | Each queue and the delays queue   |
+| SQS, workers                         | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`     | Each queue and the delays queue   |
+| SQS, workers, with `deadLettersUrl`  | `sqs:SendMessage`                                                                   | Each dead-letter queue            |
+| SQS, to start a redrive              | `sqs:StartMessageMoveTask`, `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Each dead-letter queue            |
+| SQS, to start a redrive              | `sqs:SendMessage`                                                                   | Each queue you redrive to         |
+| DynamoDB                             | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                  | The table                         |
+| DynamoDB, workers, with `keepCounts` | `dynamodb:Query`                                                                    | `<table ARN>/index/kept`          |
+| S3 payloads                          | `s3:PutObject`, `s3:GetObject`                                                      | `arn:aws:s3:::<bucket>/<prefix>*` |
 
 Workers send messages too, when they give a job back or [can't hide it for a retry](#how-retries-work). Customer-managed KMS keys need their own permissions.

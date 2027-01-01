@@ -421,6 +421,9 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect((await claimOne({ backend, queue })).job).toMatchObject({ id: 'again', attemptsMade: 1 });
     });
 
+    /** SQS only counts jobs that set a count, so that other jobs cost nothing extra. */
+    const counted = args.name === 'sqs' ? { keepCompletedCount: 10 } : {};
+
     it('10c. keeps only the newest finished jobs of a state, or rejects the count', async () => {
       const queue = await makeQueue();
       if (!backend.capabilities.keepCounts) {
@@ -431,7 +434,7 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       const kept = async (state: 'completed' | 'failed') =>
         (await backend.list({ queue, state, limit: 10 })).map(({ id }) => id);
 
-      for (const id of ['a', 'b']) await finishJob({ backend, queue, id });
+      for (const id of ['a', 'b']) await finishJob({ backend, queue, id, opts: counted });
       await finishJob({ backend, queue, id: 'x', opts: { keepFailedCount: 1 }, error: 'boom' });
       await finishJob({ backend, queue, id: 'c', opts: { keepCompletedCount: 2, keepFailedCount: 1 } });
       expect(await kept('completed')).toEqual(['b', 'c']);
@@ -456,8 +459,8 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       if (!backend.capabilities.keepCounts) return;
       const queue = await makeQueue();
       const id = (name: string) => ({ backend, queue, id: name });
-      await finishJob(id('a'));
-      await finishJob({ ...id('short'), opts: { keepCompletedMs: 50 } });
+      await finishJob({ ...id('a'), opts: counted });
+      await finishJob({ ...id('short'), opts: { ...counted, keepCompletedMs: 50 } });
       await waitUntilMissing(backend, { queue, id: 'short' });
       await finishJob({ ...id('b'), opts: { keepCompletedCount: 2 } });
       expect(await backend.counts({ queue })).toMatchObject({ completed: 2 });

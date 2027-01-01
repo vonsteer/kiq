@@ -23,6 +23,7 @@ import { createChildRows } from './children.js';
 import { createDedupeRows, type DedupeRows } from './dedupe.js';
 import { addInput, decodeItem, failedItem, finishedFields, isExpired, jobKey, shorten } from './item.js';
 import type { Retry } from './mode.js';
+import { createKeepNewest } from './newest.js';
 import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
 import { createRedrive, createRunNow, type Redrive, type RunNow } from './run-now.js';
@@ -53,9 +54,15 @@ const STATES: readonly JobState[] = ['waiting', 'delayed', 'active', 'completed'
 
 type Outcome = Parameters<typeof finishedFields>[0]['outcome'];
 
-export function createRows({ client, table }: { client: DynamoDBClient; table: string }): Rows {
+export function createRows(args: {
+  client: DynamoDBClient;
+  table: string;
+  onError(error: unknown): void;
+}): Rows {
+  const { client, table, onError } = args;
   const dynamo = DynamoDBDocumentClient.from(client, { marshallOptions: { removeUndefinedValues: true } });
   const dedupe = createDedupeRows({ dynamo, table });
+  const keepNewest = createKeepNewest({ dynamo, table, onError });
 
   async function read(ref: JobRef): Promise<unknown> {
     const command = new GetCommand({ TableName: table, Key: jobKey(ref), ConsistentRead: true });
@@ -69,11 +76,13 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
 
   async function finish(lease: Lease, outcome: Outcome): Promise<boolean> {
     const key = jobKey(lease.job);
-    const fields = finishedFields({ opts: lease.job.opts, outcome });
+    const fields = finishedFields({ job: lease.job, outcome });
     if (fields.expiresAtMs <= fields.finishedAt) return deleteHeld({ key, token: lease.token });
     const expected = { token: lease.token };
     const remove = ['token', 'version', ...(outcome.state === 'completed' ? ['childResults'] : [])];
-    return (await apply({ key, expected, set: fields, remove })) !== undefined;
+    if ((await apply({ key, expected, set: fields, remove })) === undefined) return false;
+    await keepNewest({ job: lease.job, state: outcome.state });
+    return true;
   }
 
   async function deleteHeld({ key, token }: { key: Change['key']; token: string }): Promise<boolean> {
@@ -111,7 +120,10 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       return { job: decodeItem(row), token, stalled };
     } catch (error) {
       const key = jobKey(ref);
-      const set = finishedFields({ opts: {}, outcome: { state: 'failed', error: String(error) } });
+      const set = finishedFields({
+        job: { ...ref, opts: {} },
+        outcome: { state: 'failed', error: String(error) },
+      });
       await apply({ key, expected: { token }, set, remove: ['token', 'version'] });
       return 'outdated';
     }
@@ -159,7 +171,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
 
   return {
     dedupe,
-    children: createChildRows({ dynamo, table, read }),
+    children: createChildRows({ dynamo, table, read, keepNewest }),
     runNow: createRunNow({ read, apply }),
     redrive: createRedrive(apply),
 
@@ -209,6 +221,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
 
     async addFailed(args) {
       await dynamo.send(new PutCommand({ TableName: table, Item: failedItem(args) }));
+      await keepNewest({ job: args.job, state: 'failed' });
     },
 
     async remove(ref) {
