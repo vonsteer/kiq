@@ -88,6 +88,31 @@ createServer(createDashboard({ kiq, queues, authorize, basePath: '/admin/queues'
 - Error messages, job names and job ids are always shown. Don't put personal data or credentials in them.
 - Actions only work from the page itself, so another website can't start them. If your proxy changes the `Host` header, use HTTPS, or the actions are refused.
 
+## Cost on SQS
+
+!!! warning "An open dashboard can cost more than your jobs"
+
+    With SQS and DynamoDB, a visible page reads **every row that your queues keep**, payloads included, every 5 seconds. DynamoDB charges for each of these reads.
+
+This is the cost in `us-east-1` for each hour that one person has the page open:
+
+| Kept jobs in all queues on the page | Cost an hour, jobs of 1 KB | Cost an hour, jobs of 10 KB |
+| ----------------------------------- | -------------------------- | --------------------------- |
+| 1,000                               | $0.02                      | $0.23                       |
+| 10,000                              | $0.23                      | $2.25                       |
+| 100,000                             | $2.25                      | $22.50                      |
+
+Opening a queue reads its rows a second time on each update, to list the jobs. These numbers are calculated from the DynamoDB price. A tab in the background doesn't read anything.
+
+To pay less:
+
+- Close the page when you don't need it, and don't leave it on a wall screen.
+- Keep finished jobs for a shorter time with `keepCompletedMs`, or keep only the [newest ones](backends.md#keep-the-newest-jobs).
+- Leave busy queues out of `queues`.
+- To watch only the backlog, use the [free numbers of SQS in CloudWatch](why.md#monitoring-and-scaling).
+
+On Postgres, Redis and Valkey there is no charge for each read.
+
 ## Limits
 
 - The page shows the 100 oldest jobs in each state.

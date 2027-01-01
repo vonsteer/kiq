@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { createBell } from '../../bell.js';
 import { KiqUnsupportedError } from '../../errors.js';
-import type { Backend } from '../../types.js';
+import type { Backend, EventBus } from '../../types.js';
 import { createDelays } from './delays.js';
 import { MAX_PAYLOAD_BYTES } from './item.js';
 import { createLane, type Delivery, type Lane, type Want } from './lane.js';
@@ -12,22 +11,9 @@ import { createLevels, receiveInOrder } from './levels.js';
 import { lightMode } from './light.js';
 import { createMail } from './mail.js';
 import { type Mode, withReceives } from './mode.js';
-import { createRows, type Rows } from './rows.js';
-import type { SnsEvents } from './sns.js';
+import type { Rows } from './rows.js';
 import { trackedMode } from './tracked.js';
-
-export { tableDefinition, ttlAttribute } from './table.js';
-
-export interface SqsTrackingOptions {
-  client: DynamoDBClient;
-  table: string;
-  except?: readonly string[];
-  /**
-   * Allows `keepCompletedCount` and `keepFailedCount`. Needs an index and the permission to query it. Each
-   * finished job with a count costs three more writes.
-   */
-  keepCounts?: boolean;
-}
+import type { SqsTracking } from './tracking.js';
 
 export interface SqsBackendOptions {
   client: SQSClient;
@@ -39,10 +25,10 @@ export interface SqsBackendOptions {
   delaysUrl: string;
   /** The FIFO dead-letter queue of a kiq queue. Gets a copy of each job that fails for good. */
   deadLettersUrl?: (queue: string) => string;
-  /** Keeps a row per job in DynamoDB, for everything SQS can't tell. `except` lists queues to leave out. */
-  tracking?: SqsTrackingOptions;
+  /** `dynamoTracking()` of `@vonsteer/kiq/dynamodb`, for everything SQS can't tell. */
+  tracking?: SqsTracking;
   /** `snsEvents()` of `@vonsteer/kiq/sns`, for `kiq.events()`. Costs extra and needs more permissions. */
-  events?: SnsEvents;
+  events?: EventBus & { close(): Promise<void> };
 }
 
 /** The attributes of the FIFO queues that `jobsUrl` and `deadLettersUrl` return. */
@@ -73,13 +59,13 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     bell.ringAll();
   }
 
-  const rows = tracking && createRows({ ...tracking, onError: report });
+  const rows = tracking?.openRows(report);
   const light = lightMode({ mail, rows });
   const tracked = rows && trackedMode({ mail, rows });
   const delays = createDelays({ client, url: delaysUrl, mail, isWanted: () => waiting > 0, onError: report });
 
   function isTracked(queue: string): boolean {
-    return tracking !== undefined && !tracking.except?.includes(queue);
+    return tracking !== undefined && !tracking.except.includes(queue);
   }
 
   function modeOf(queue: string): Mode {

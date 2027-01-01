@@ -9,7 +9,8 @@ import {
 } from '@aws-sdk/client-sqs';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
+import { dynamoTracking, ttlAttribute } from '../src/backends/sqs/dynamodb.js';
+import { type SqsBackendOptions, sqsBackend } from '../src/backends/sqs/index.js';
 import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { Queue as BullQueue } from '../src/compat/bull/index.js';
 import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
@@ -135,7 +136,7 @@ const jobsIn = (queue: string): Promise<number> => setup.messagesIn(setup.option
 describe('a light queue', () => {
   it('takes changes along to the next attempt and to the row of a failed job', async () => {
     const queue = await makeQueue();
-    const backend = open({ tracking: { ...setup.options.tracking, except: [queue] } });
+    const backend = open({ tracking: dynamoTracking({ ...setup.tracking, except: [queue] }) });
     await backend.add(newJob({ queue, data: { page: 1 }, opts: { attempts: 2 } }));
     const changed = { data: { page: 2 }, progress: [1, 'é'] };
     const first = await claimOne({ backend, queue });
@@ -226,8 +227,8 @@ describe('a light queue', () => {
 
   it('keeps failed jobs in the table, and refuses what it can not tell', async () => {
     const queue = await makeQueue();
-    const { tracking } = setup.options;
-    const backend = open({ tracking: { ...tracking, except: [queue] } });
+    const { tracking } = setup;
+    const backend = open({ tracking: dynamoTracking({ ...tracking, except: [queue] }) });
     const job = newJob({ queue });
     await backend.add(job);
     await backend.fail({ lease: await claimOne({ backend, queue }), error: 'boom' });
@@ -250,7 +251,7 @@ describe('a light queue', () => {
 
   it('runs a failed job of the table again, and only once', async () => {
     const queue = await makeQueue();
-    const backend = open({ tracking: { ...setup.options.tracking, except: [queue] } });
+    const backend = open({ tracking: dynamoTracking({ ...setup.tracking, except: [queue] }) });
     const job = newJob({ queue, data: 'a', opts: { attempts: 2 } });
     await backend.add(job);
     expect(await backend.runNow(job)).toBe(false);
@@ -526,7 +527,7 @@ describe('a retry', () => {
     const client = dynamoWaiting((command) =>
       isSlow && command === 'UpdateItemCommand' ? sleep(500) : undefined,
     );
-    const backend = open({ tracking: { client, table: setup.table } });
+    const backend = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     const job = newJob({ queue, opts });
     await open({ client: createClient() }).add(job);
     const first = await claimOne({ backend, queue });
@@ -556,7 +557,9 @@ describe('a flow on SQS', () => {
 
   it('needs tracking for a job with children, and not for the children', async () => {
     const [steps, light] = [await makeQueue(), await makeQueue()];
-    const kiq = createKiq({ backend: open({ tracking: { ...setup.options.tracking, except: [light] } }) });
+    const kiq = createKiq({
+      backend: open({ tracking: dynamoTracking({ ...setup.tracking, except: [light] }) }),
+    });
     const step = kiq.task('step', { queue: light }, async () => 'done');
     const all = kiq.task('all', { queue: steps }, async (_: null, ctx) =>
       (await ctx.childResults()).map(({ result }) => result),
@@ -603,7 +606,7 @@ describe('a flow on SQS', () => {
 
 describe('a dead-letter queue', () => {
   const urlOf = (queue: string): string => setup.options.jobsUrl(queue, 0);
-  const without = (queue: string) => ({ tracking: { ...setup.options.tracking, except: [queue] } });
+  const without = (queue: string) => ({ tracking: dynamoTracking({ ...setup.tracking, except: [queue] }) });
 
   async function makeDead(): Promise<{ queue: string; dead: string; deadLettersUrl: () => string }> {
     const [queue, dead] = [await makeQueue(), await makeQueue()];
@@ -660,7 +663,10 @@ describe('a dead-letter queue', () => {
       (options: Partial<SqsBackendOptions>) => {
         const breaks: Breaks = ({ command, input }) =>
           command === 'UpdateItemCommand' && input.includes('finishedAt');
-        return open({ tracking: { client: dynamoFailingOn(breaks), table: setup.table }, ...options });
+        return open({
+          tracking: dynamoTracking({ client: dynamoFailingOn(breaks), table: setup.table }),
+          ...options,
+        });
       },
     ],
     [
@@ -964,7 +970,7 @@ describe('a tracked queue', () => {
     const client = dynamoWaiting(async (command) => {
       if (command === 'TransactWriteItemsCommand') await open().add(first);
     });
-    const slow = open({ tracking: { client, table: setup.table } });
+    const slow = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     expect(await slow.add(newJob({ queue, id: 'same', opts }))).toEqual({ id: 'same', created: false });
     expect(await slow.get({ queue, id: 'same' })).toMatchObject({ data: 'first' });
   });
@@ -972,7 +978,7 @@ describe('a tracked queue', () => {
   it('completes a job whose deduplication id can not be freed, and frees the id later', async () => {
     const queue = await makeQueue();
     const client = dynamoFailingOn(({ command }) => command === 'DeleteItemCommand');
-    const backend = open({ tracking: { client, table: setup.table } });
+    const backend = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     const opts = { deduplication: { id: 'x' } };
     await backend.add(newJob({ queue, opts }));
     expect(await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 })).toBe(true);
@@ -995,11 +1001,11 @@ describe('a tracked queue', () => {
       });
     const job = newJob({ queue, opts: { deduplication: { id: 'x' } } });
 
-    const never = open({ tracking: { client: clientFor(100), table: setup.table } });
+    const never = open({ tracking: dynamoTracking({ client: clientFor(100), table: setup.table }) });
     await expect(never.add(job)).rejects.toThrow('cancelled');
     await expect(never.setPaused({ queue, paused: true })).rejects.toThrow('conflict');
     failures = 0;
-    const backend = open({ tracking: { client: clientFor(1), table: setup.table } });
+    const backend = open({ tracking: dynamoTracking({ client: clientFor(1), table: setup.table }) });
     expect(await backend.add(job)).toMatchObject({ created: true });
     failures = 0;
     const lease = await claimOne({ backend, queue });
@@ -1012,7 +1018,7 @@ describe('a tracked queue', () => {
       const client = dynamoWaiting((command) =>
         command === 'TransactWriteItemsCommand' ? Promise.reject(error) : undefined,
       );
-      const backend = open({ tracking: { client, table: setup.table } });
+      const backend = open({ tracking: dynamoTracking({ client, table: setup.table }) });
       return backend.add(newJob({ queue, opts: { deduplication: { id: 'x' } } }));
     };
     await expect(refused(new Error('no access'))).rejects.toThrow('no access');
@@ -1051,7 +1057,7 @@ describe('a tracked queue', () => {
   it('waits for the row of a job whose message came first', async () => {
     const queue = await makeQueue();
     const client = dynamoWaiting((command) => (command === 'PutItemCommand' ? sleep(600) : undefined));
-    const slow = open({ tracking: { client, table: setup.table } });
+    const slow = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     const added = slow.add(newJob({ queue }));
     expect(await claimOne({ backend: open(), queue })).toMatchObject({ stalled: false });
     await added;
@@ -1067,8 +1073,11 @@ describe('a tracked queue', () => {
       return written.promise;
     });
     const job = newJob({ queue });
-    const added = open({ tracking: { client: sender, table: setup.table } }).add(job);
-    const claimed = claimOne({ backend: open({ tracking: { client: reader, table: setup.table } }), queue });
+    const added = open({ tracking: dynamoTracking({ client: sender, table: setup.table }) }).add(job);
+    const claimed = claimOne({
+      backend: open({ tracking: dynamoTracking({ client: reader, table: setup.table }) }),
+      queue,
+    });
     await added;
     written.resolve();
     expect(await claimed).toMatchObject({ stalled: false, job: { id: job.id, attemptsMade: 1 } });
@@ -1082,7 +1091,7 @@ describe('a tracked queue', () => {
     expect(await backend.complete({ lease: await claimOne({ backend, queue }), result: 1 })).toBe(true);
     await expect.poll(() => backend.get({ queue, id: 'again' })).toBeNull();
     const slow = dynamoWaiting((command) => (command === 'PutItemCommand' ? sleep(600) : undefined));
-    const added = open({ tracking: { client: slow, table: setup.table } }).add(
+    const added = open({ tracking: dynamoTracking({ client: slow, table: setup.table }) }).add(
       newJob({ queue, id: 'again', data: 'new', opts }),
     );
     expect(await claimOne({ backend: open(), queue })).toMatchObject({ job: { data: 'new' } });
@@ -1092,7 +1101,7 @@ describe('a tracked queue', () => {
   it('forgets a message that never gets a row', async () => {
     const queue = await makeQueue();
     const client = dynamoFailingOn(({ command }) => command === 'PutItemCommand');
-    const broken = open({ tracking: { client, table: setup.table } });
+    const broken = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     await expect(broken.add(newJob({ queue }))).rejects.toThrow('PutItemCommand failed');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now + 90_000);
@@ -1128,7 +1137,7 @@ describe('a tracked queue', () => {
       },
       { step: 'finalizeRequest' },
     );
-    const backend = open({ tracking: { client, table: setup.table } });
+    const backend = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     await backend.add(newJob({ queue }));
     const lease = await claimOne({ backend, queue });
     expect(lease).toMatchObject({ stalled: false, job: { attemptsMade: 1 } });
@@ -1222,7 +1231,7 @@ describe('a tracked queue', () => {
     const client = dynamoFailingOn(
       ({ command, input }) => command === 'UpdateItemCommand' && input.includes('broken'),
     );
-    const backend = open({ tracking: { client, table: setup.table } });
+    const backend = open({ tracking: dynamoTracking({ client, table: setup.table }) });
     await Promise.all(['broken', 'good'].map((id) => backend.add(newJob({ queue, id }))));
     const claimIds = async (): Promise<string[]> => {
       const leases = await backend.claim({ queue, max: 2, leaseMs: LEASE_MS });

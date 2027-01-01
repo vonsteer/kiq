@@ -6,7 +6,8 @@ import {
   waitUntilTableExists,
 } from '@aws-sdk/client-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { sqsBackend, tableDefinition } from '../src/backends/sqs/index.js';
+import { type DynamoTrackingOptions, dynamoTracking, tableDefinition } from '../src/backends/sqs/dynamodb.js';
+import { sqsBackend } from '../src/backends/sqs/index.js';
 import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { createKiq } from '../src/kiq.js';
 import type { Backend, JobOptions, Lease } from '../src/types.js';
@@ -26,8 +27,11 @@ afterAll(async () => {
   await setup.close();
 });
 
-function open(tracking: Partial<AwsSetup['options']['tracking']> = {}): Backend {
-  const backend = sqsBackend({ ...setup.options, tracking: { ...setup.options.tracking, ...tracking } });
+function open(tracking: Partial<DynamoTrackingOptions> = {}): Backend {
+  const backend = sqsBackend({
+    ...setup.options,
+    tracking: dynamoTracking({ ...setup.tracking, ...tracking }),
+  });
   opened.push(backend);
   return backend;
 }

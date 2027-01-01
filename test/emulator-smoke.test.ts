@@ -16,7 +16,8 @@ import {
 } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { jobsQueueAttributes, tableDefinition, ttlAttribute } from '../src/backends/sqs/index.js';
+import { tableDefinition, ttlAttribute } from '../src/backends/sqs/dynamodb.js';
+import { jobsQueueAttributes } from '../src/backends/sqs/index.js';
 import { aws } from './env.js';
 
 const suffix = randomUUID();

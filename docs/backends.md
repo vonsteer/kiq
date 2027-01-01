@@ -85,10 +85,12 @@ While a worker runs, the backend opens a second connection to subscribe. Set `wa
 ## SQS
 
 ```sh
-npm install @vonsteer/kiq @aws-sdk/client-sqs @aws-sdk/lib-dynamodb
+npm install @vonsteer/kiq @aws-sdk/client-sqs
+npm install @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb # only for tracking
 ```
 
 ```ts
+import { dynamoTracking } from '@vonsteer/kiq/dynamodb';
 import { sqsBackend } from '@vonsteer/kiq/sqs';
 
 const url = 'https://sqs.us-east-1.amazonaws.com/111122223333';
@@ -97,7 +99,7 @@ sqsBackend({
   client: sqs,
   jobsUrl: (queue) => `${url}/${queue}.fifo`,
   delaysUrl: `${url}/kiq-delays`,
-  tracking: { client: dynamo, table: 'jobs', except: ['webhooks'] },
+  tracking: dynamoTracking({ client: dynamo, table: 'jobs', except: ['webhooks'] }),
 });
 ```
 
@@ -388,7 +390,7 @@ sqsBackend({
   jobsUrl: readUrls(JOBS_URLS),
   deadLettersUrl: readUrls(DEAD_LETTERS_URLS),
   delaysUrl: DELAYS_URL,
-  tracking: { client: dynamo, table: JOBS_TABLE },
+  tracking: dynamoTracking({ client: dynamo, table: JOBS_TABLE }),
 });
 ```
 
@@ -401,7 +403,8 @@ An emulator starts empty, so create the queues and the table from code there:
 ```ts
 import { CreateTableCommand, UpdateTimeToLiveCommand } from '@aws-sdk/client-dynamodb';
 import { CreateQueueCommand } from '@aws-sdk/client-sqs';
-import { jobsQueueAttributes, tableDefinition, ttlAttribute } from '@vonsteer/kiq/sqs';
+import { tableDefinition, ttlAttribute } from '@vonsteer/kiq/dynamodb';
+import { jobsQueueAttributes } from '@vonsteer/kiq/sqs';
 
 await sqs.send(new CreateQueueCommand({ QueueName: 'emails.fifo', Attributes: jobsQueueAttributes }));
 await sqs.send(new CreateQueueCommand({ QueueName: 'kiq-delays' }));
@@ -450,7 +453,7 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 To turn the counts on, add the index to the table and set `keepCounts`:
 
 ```ts
-sqsBackend({ ..., tracking: { client: dynamo, table: 'jobs', keepCounts: true } });
+sqsBackend({ ..., tracking: dynamoTracking({ client: dynamo, table: 'jobs', keepCounts: true }) });
 ```
 
 ```hcl
