@@ -16,10 +16,12 @@ import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
 import { createKiq, type Kiq } from '../src/kiq.js';
 import type { Backend, Lease, NewJob } from '../src/types.js';
 import { claimJobs, newJob } from './conformance.js';
-import { aws } from './env.js';
+import { aws, isRealAws } from './env.js';
 import { type AwsSetup, createSqsClient, setUpAws } from './sqs-setup.js';
 
 const LEASE_MS = 30_000;
+/** Requests to real AWS take longer than to the emulator. */
+const MAX_LATE_MS = isRealAws ? 1_000 : 250;
 let setup: AwsSetup;
 const opened: Backend[] = [];
 
@@ -358,7 +360,7 @@ describe('a retry', () => {
       const second = await claimOne({ backend: openBackend(), queue });
       const lateMs = Date.now() - runAt;
       expect(lateMs).toBeGreaterThanOrEqual(0);
-      expect(lateMs).toBeLessThan(250);
+      expect(lateMs).toBeLessThan(MAX_LATE_MS);
       expect(attemptOf(second)).toEqual([false, 2, 0]);
       expect(count('SendMessageBatchCommand')).toBe(1);
       expect(count('DeleteMessageBatchCommand')).toBe(0);
@@ -426,26 +428,29 @@ describe('a retry', () => {
       await expect.poll(() => jobsIn(queue)).toBe(1);
     });
 
-    it('is sent again before SQS deletes the old message, and keeps its attempts', async () => {
-      const queue = await makeQueue();
-      const { client, count } = spyOnSqs();
-      const backend = openBackend({ client });
-      await backend.add(newJob({ queue, opts }));
-      const { now } = Date;
-      vi.spyOn(Date, 'now').mockImplementation(() => now() + 8 * 24 * HOUR_MS);
-      const first = await claimOne({ backend, queue });
-      await backend.retry({ lease: first, error: 'boom', runAt: Date.now() });
-      expect(count('SendMessageBatchCommand')).toBe(2);
-      const second = await claimOne({ backend, queue });
-      expect(attemptOf(second)).toEqual([false, 2, 0]);
-      expect(second.job).toMatchObject({ lastError: 'boom' });
-      await backend.complete({ lease: second, result: 1 });
-      await expectNothingLeft({ backend, queue });
-    });
+    it.skipIf(isRealAws)(
+      'is sent again before SQS deletes the old message, and keeps its attempts',
+      async () => {
+        const queue = await makeQueue();
+        const { client, count } = spyOnSqs();
+        const backend = openBackend({ client });
+        await backend.add(newJob({ queue, opts }));
+        const { now } = Date;
+        vi.spyOn(Date, 'now').mockImplementation(() => now() + 8 * 24 * HOUR_MS);
+        const first = await claimOne({ backend, queue });
+        await backend.retry({ lease: first, error: 'boom', runAt: Date.now() });
+        expect(count('SendMessageBatchCommand')).toBe(2);
+        const second = await claimOne({ backend, queue });
+        expect(attemptOf(second)).toEqual([false, 2, 0]);
+        expect(second.job).toMatchObject({ lastError: 'boom' });
+        await backend.complete({ lease: second, result: 1 });
+        await expectNothingLeft({ backend, queue });
+      },
+    );
   });
 
   it.each([
-    [1_500, 250],
+    [1_500, MAX_LATE_MS],
     [2_600, 1_250],
   ])('of a tracked job waits %i ms, also when it could not be hidden', async (backoff, maxLateMs) => {
     const queue = await makeQueue();
@@ -924,7 +929,12 @@ describe('a tracked queue', () => {
     await backend.remove(job);
     await backend.add(newJob({ queue, id: 'again', data: 'new' }));
     expect(await claimOne({ backend, queue })).toMatchObject({ job: { data: 'new' } });
-    expect(await jobsIn(queue)).toBe(1);
+    await expect
+      .poll(async () => {
+        expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
+        return jobsIn(queue);
+      })
+      .toBe(1);
   });
 
   it('sends nothing for a job id that exists', async () => {
@@ -1327,7 +1337,7 @@ describe('errors and delays', () => {
     expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
     await expect.poll(() => count('DeleteMessageBatchCommand')).toBe(1);
     expect(count('SendMessageBatchCommand')).toBe(1);
-    expect(await setup.messagesIn(delaysUrl)).toBe(1);
+    await expect.poll(() => setup.messagesIn(delaysUrl)).toBe(1);
   });
 
   it('moves a delayed job that comes in when nobody waits anymore', async () => {
