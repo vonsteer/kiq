@@ -1,0 +1,279 @@
+:root {
+  color-scheme: light dark;
+  --background: #f7f7fa;
+  --surface: #fff;
+  --text: #1c1b22;
+  --muted: #5d5a6b;
+  --line: #e2e0ea;
+  --accent: #6d28d9;
+  --accent-surface: #ede9fe;
+  --danger: #b42318;
+  --warning: #854d0e;
+  --warning-surface: #fef3c7;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #131217;
+    --surface: #1d1b23;
+    --text: #eceaf2;
+    --muted: #aaa6b8;
+    --line: #35323f;
+    --accent: #c4b5fd;
+    --accent-surface: #37295c;
+    --danger: #fda29b;
+    --warning: #fde68a;
+    --warning-surface: #453411;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 1280px;
+  padding: 24px;
+  background: var(--background);
+  color: var(--text);
+  font:
+    14px / 1.5 system-ui,
+    sans-serif;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 20px;
+}
+
+h2 {
+  margin-bottom: 12px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+section {
+  margin-top: 28px;
+}
+
+#updated,
+#jobs-note,
+.muted {
+  color: var(--muted);
+}
+
+#message {
+  min-height: 21px;
+  margin-top: 8px;
+}
+
+#jobs-note:not(:empty) {
+  margin-bottom: 12px;
+}
+
+.scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+thead th {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.action {
+  text-align: right;
+}
+
+.id {
+  min-width: 140px;
+  max-width: 240px;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  font-weight: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+td.error {
+  min-width: 200px;
+  max-width: 340px;
+  white-space: normal;
+}
+
+td.error > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.paused {
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--warning-surface);
+  color: var(--warning);
+}
+
+a {
+  color: var(--accent);
+}
+
+button {
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+td button {
+  margin: -3px 0 -3px 6px;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+nav a {
+  padding: 4px 12px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+h2:focus {
+  outline: none;
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+nav a:hover,
+nav a[aria-current] {
+  background: var(--accent-surface);
+}
+
+nav a[aria-current] {
+  font-weight: 600;
+}
+
+dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 20px;
+  margin: 0 0 20px;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+pre {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+#job-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 600px) {
+  body {
+    padding: 16px;
+  }
+
+  dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  dd {
+    margin-bottom: 8px;
+  }
+}

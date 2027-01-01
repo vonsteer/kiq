@@ -93,6 +93,7 @@ Each has a `code`, so you can check it without the class.
 | `@vonsteer/kiq/valkey`        | `valkeyBackend`                                    | `iovalkey`                                                                 |
 | `@vonsteer/kiq/sqs`           | `sqsBackend`                                       | `@aws-sdk/client-sqs` and `@aws-sdk/lib-dynamodb`, also without `tracking` |
 | `@vonsteer/kiq/s3`            | `s3Payloads`                                       | `@aws-sdk/client-s3`                                                       |
+| `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)   |                                                                            |
 | `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                          |                                                                            |
 | `@vonsteer/kiq/bullmq`        | `Queue`, `Worker` and `Job` of BullMQ              |                                                                            |
 | `@vonsteer/kiq/nestjs/bull`   | `BullModule`, `Processor`, ... of `@nestjs/bull`   | `@nestjs/common`, `@nestjs/core`                                           |
