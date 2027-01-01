@@ -17,6 +17,15 @@
 
 </div>
 
+**Run 10 million jobs a month for $15 on SQS, or for nothing extra on a Postgres you already run, if it has room.** Two large Redis nodes cost $231 a month, busy or idle.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icons/costs-dark.svg">
+  <img src="docs/icons/costs-light.svg" alt="Cost of 10 million jobs a month on AWS: nothing extra on a Postgres you already run, $15 on SQS, $34 on SQS with DynamoDB, $37 to $52 on two small servers and $185 to $251 on two large ones" width="740">
+</picture>
+
+[See how we counted](docs/why.md#how-we-counted), and [when a server is cheaper](docs/why.md#when-sqs-is-cheaper).
+
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
   await mailer.send(to);
@@ -33,19 +42,16 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 
 ## Why kiq
 
-Bull and BullMQ need Redis, and pg-boss needs Postgres. With kiq you choose where jobs live, and can change it later without rewriting them. That choice decides most of the bill:
+Bull and BullMQ need Redis, and pg-boss needs Postgres. With kiq you choose where jobs live, and can change it later without rewriting them. That choice decides most of the bill.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/icons/costs-dark.svg">
-  <img src="docs/icons/costs-light.svg" alt="Cost of 10 million jobs a month on AWS: nothing extra on a Postgres you already run, $15 on SQS, $34 on SQS with DynamoDB, $37 to $52 on two small servers and $185 to $251 on two large ones" width="740">
-</picture>
-
-- Two large Redis nodes cost $231 a month, busy or idle. SQS runs the same 10 million jobs for $15, and SQS with DynamoDB for $34.
+- SQS has no server to pay for. You pay for each job, so quiet hours cost almost nothing.
 - SQS reports the backlog of each queue to CloudWatch for free, so you can set alarms and scale ECS services on it. With Redis or Valkey you have to build that.
 - If you already run Postgres and it has room, you can turn off the Redis that only holds jobs.
 - SQS ran 2,500 jobs a second with one worker process in our tests. Two large Valkey nodes only cost less from about 120 million jobs a month, or 1.2 billion if you send them in groups of 10.
 
-[Why kiq](docs/why.md) has the prices at other volumes, how we counted, and how fast each backend is.
+[Why kiq](docs/why.md) has the prices at other volumes and how fast each backend is.
+
+The name and the `.kiq()` call are inspired by [taskiq](https://github.com/taskiq-python/taskiq), a task queue for Python. We didn't find a good option like it in TypeScript, so we built one.
 
 ## Quick start
 

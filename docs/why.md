@@ -103,3 +103,7 @@ Three things to know on SQS:
 | More jobs than in the table above, or a need for the fastest start | Valkey            |
 
 [Backends](backends.md) has the setup and the limits of each one.
+
+## Where the name comes from
+
+kiq is inspired by [taskiq](https://github.com/taskiq-python/taskiq), a task queue for Python. There you also define a task as a typed function, send it with `.kiq()`, and choose where jobs live. We didn't find a good option like it in TypeScript, so we built one, and the name is a nod to it. kiq is a separate project and shares no code with taskiq.

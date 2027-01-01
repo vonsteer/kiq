@@ -4,6 +4,8 @@
 
 kiq runs on Postgres, Redis, Valkey or SQS.
 
+**Run 10 million jobs a month for $15 on SQS, or for nothing extra on a Postgres you already run, if it has room.** Two large Redis nodes cost $231 a month, busy or idle. [See what each backend costs](why.md#what-each-backend-costs).
+
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
   await mailer.send(to);
