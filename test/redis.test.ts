@@ -17,6 +17,19 @@ afterAll(async () => {
   await client.quit();
 });
 
+it('removes at most 1,000 surplus jobs when one finishes', async () => {
+  const queue = randomUUID();
+  await Promise.all(Array.from({ length: 1_010 }, () => backend.add(newJob({ queue }))));
+  const leases = await claimJobs({ backend, queue, count: 1_010 });
+  await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+  for (const completed of [11, 1]) {
+    await backend.add(newJob({ queue, opts: { keepCompletedCount: 1 } }));
+    const [lease] = await claimJobs({ backend, queue, count: 1 });
+    if (lease) await backend.complete({ lease, result: null });
+    expect(await backend.counts({ queue })).toMatchObject({ completed });
+  }
+});
+
 runConformance({
   name: 'redis',
   makeBackend: async () => ({

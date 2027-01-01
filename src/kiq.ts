@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { KiqUnsupportedError } from './errors.js';
+import { assertSupported } from './check-options.js';
 import { createHandle, type JobHandle } from './handle.js';
 import { type Middleware, sendThrough } from './middleware.js';
 import { createPauses, type Pauses } from './pauses.js';
@@ -191,13 +191,4 @@ function newJob(args: {
     createdAt,
     runAt: createdAt + Math.max(args.opts.delay ?? 0, 0),
   };
-}
-
-function assertSupported(backend: Backend, opts: JobOptions): void {
-  const { priority, maxDelayMs } = backend.capabilities;
-  const by = `the ${backend.name} backend`;
-  if (opts.priority && !priority) throw new KiqUnsupportedError({ option: 'priority', by });
-  if ((opts.delay ?? 0) > maxDelayMs) {
-    throw new KiqUnsupportedError({ option: `delay over ${maxDelayMs} ms`, by });
-  }
 }

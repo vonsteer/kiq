@@ -14,6 +14,7 @@ import { pause } from './pause.js';
 import { priority } from './priority.js';
 import { progress } from './progress.js';
 import { rateLimit } from './rate-limit.js';
+import { removeByCount } from './remove-by-count.js';
 import { removeOnComplete } from './remove-on-complete.js';
 import { removeWaiting } from './remove-waiting.js';
 import { repeat } from './repeat.js';
@@ -27,6 +28,7 @@ export const scenarios: Scenario[] = [
   delayed,
   dedupe,
   removeOnComplete,
+  removeByCount,
   fixedBackoff,
   exponentialBackoff,
   customBackoff,

@@ -56,7 +56,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     super(name, options.kiq);
     const { kiq, limiter, defaultJobOptions = {}, settings = {} } = options;
     const { repeat, ...defaults } = defaultJobOptions;
-    toKiqOptions(defaults);
+    toKiqOptions(defaults, kiq.capabilities);
     if (repeat) toSchedule({ queue: name, name: DEFAULT_JOB_NAME, jobId: undefined, repeat });
     if (limiter) kiq.queue(name, { rateLimit: { max: limiter.max, durationMs: limiter.duration } });
     this.#defaults = defaultJobOptions;
@@ -72,7 +72,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   async add(...args: AddArgs<T>): Promise<Job<T>> {
     const [name, data, given] = isNamed(args) ? args : ([DEFAULT_JOB_NAME, ...args] as const);
     const { repeat, ...opts } = { ...this.#defaults, ...given };
-    const job = { name, data, opts: toKiqOptions(opts) };
+    const job = { name, data, opts: toKiqOptions(opts, this.kiq.capabilities) };
     return repeat ? this.#addRepeatable(job, repeat) : this.#add(job);
   }
 
@@ -80,7 +80,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     const checked = jobs.map(({ name, data, opts: given }) => {
       const { repeat, ...opts } = { ...this.#defaults, ...given };
       if (repeat) throw unsupported('repeat in addBulk');
-      return { name: name ?? DEFAULT_JOB_NAME, data, opts: toKiqOptions(opts) };
+      return { name: name ?? DEFAULT_JOB_NAME, data, opts: toKiqOptions(opts, this.kiq.capabilities) };
     });
     return addAll({ kiq: this.kiq, jobs: checked, add: (job) => this.#add(job) });
   }

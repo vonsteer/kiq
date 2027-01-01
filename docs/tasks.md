@@ -23,22 +23,37 @@ The options are the defaults for every job of the task. Without `queue`, jobs go
 const handle = await resize.kiq({ url, width: 200 }, { delay: 60_000 });
 ```
 
-| Option            | Default | What it does                                           |
-| ----------------- | ------- | ------------------------------------------------------ |
-| `delay`           | 0       | Waits this many ms before the first attempt            |
-| `jobId`           | Random  | Does nothing if a job with this id is still kept       |
-| `priority`        | 0       | A lower number runs first                              |
-| `attempts`        | 1       | How often the job may run, the first time included     |
-| `backoff`         | None    | How long to wait [between attempts](retries.md)        |
-| `timeoutMs`       | None    | The [time limit](retries.md#time-limits) of an attempt |
-| `keepCompletedMs` | 1 day   | How long to keep the job after it completes            |
-| `keepFailedMs`    | 7 days  | How long to keep the job after it fails                |
+| Option               | Default  | What it does                                                          |
+| -------------------- | -------- | --------------------------------------------------------------------- |
+| `delay`              | 0        | Waits this many ms before the first attempt                           |
+| `jobId`              | Random   | Does nothing if a job with this id is still kept                      |
+| `priority`           | 0        | A lower number runs first                                             |
+| `attempts`           | 1        | How often the job may run, the first time included                    |
+| `backoff`            | None     | How long to wait [between attempts](retries.md)                       |
+| `timeoutMs`          | None     | The [time limit](retries.md#time-limits) of an attempt                |
+| `keepCompletedMs`    | 1 day    | How long to keep the job after it completes                           |
+| `keepFailedMs`       | 7 days   | How long to keep the job after it fails                               |
+| `keepCompletedCount` | No limit | How many completed jobs of the queue to [keep](#keep-the-newest-jobs) |
+| `keepFailedCount`    | No limit | How many failed jobs of the queue to keep                             |
 
 A process that doesn't have the task can send by name:
 
 ```ts
 await kiq.add({ queue: 'images', name: 'resize', data: { url, width: 200 } });
 ```
+
+### Keep the newest jobs
+
+```ts
+await resize.kiq({ url, width: 200 }, { keepCompletedCount: 100, keepFailedCount: 1_000 });
+```
+
+When this job completes, only the 100 newest completed jobs of its queue stay, this one included. Older ones are deleted at once. 0 deletes the job itself.
+
+- The time limits still apply, so a job can go before the count is reached.
+- Use the same count for every job of a queue. Each job applies its own count when it finishes.
+- When many jobs finish at the same moment, a few more can stay until the next one finishes. One job deletes at most 1,000 others.
+- SQS doesn't have this, and `add` throws `KiqUnsupportedError`.
 
 ## Send a job only once
 

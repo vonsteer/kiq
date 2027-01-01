@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createBell } from '../../bell.js';
 import { skipCorrupt } from '../../codec.js';
-import { expiryOf } from '../../retention.js';
+import { expiryOf, keepCountOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
 import type { RedisClient } from './client.js';
 import { decodeHash, encodeChange, readList } from './decode.js';
@@ -48,7 +48,8 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       ending.state === 'completed'
         ? ['result', JSON.stringify(ending.result ?? null)]
         : ['error', ending.error];
-    return succeeds('finish', ref.queue, [ref.id, token, state, finishedAt, expiresAt, ...outcome]);
+    const retention = [expiresAt, keepCountOf({ opts, state }) ?? ''];
+    return succeeds('finish', ref.queue, [ref.id, token, state, finishedAt, ...retention, ...outcome]);
   }
 
   async function claim(args: { queue: string; max: number; leaseMs: number }): Promise<Lease[]> {
@@ -76,6 +77,7 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       priority: true,
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
+      keepCounts: true,
     },
 
     async add(job) {

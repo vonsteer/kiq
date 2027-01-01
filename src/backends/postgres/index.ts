@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { createBell } from '../../bell.js';
 import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
-import { expiryOf } from '../../retention.js';
+import { expiryOf, keepCountOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRecord, JobRef, Lease } from '../../types.js';
 import addSql from './add.sql';
 import addPausedQueuesSql from './add-paused-queues.sql';
@@ -13,6 +13,7 @@ import createTablesSql from './create-tables.sql';
 import extendSql from './extend.sql';
 import finishSql from './finish.sql';
 import getSql from './get.sql';
+import indexFinishedJobsSql from './index-finished-jobs.sql';
 import listSql from './list.sql';
 import nextRunAtSql from './next-run-at.sql';
 import pauseSql from './pause.sql';
@@ -58,7 +59,9 @@ const SCHEMA_NAME = /^[a-z_][a-z0-9_]*$/;
 
 /** The SQL that creates the tables, one string per migration, to run with your own migration tool. */
 export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
-  return [createTablesSql, addProgressSql, addPausedQueuesSql].map(schemaWriter(schema));
+  return [createTablesSql, addProgressSql, addPausedQueuesSql, indexFinishedJobsSql].map(
+    schemaWriter(schema),
+  );
 }
 
 /** Keeps jobs in Postgres. Run `migrations()` first. */
@@ -112,6 +115,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       expiresAt,
       JSON.stringify(result),
       JSON.stringify(error),
+      keepCountOf({ opts: job.opts, state }) || null,
     ]);
     return changed;
   }
@@ -133,6 +137,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       priority: true,
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: 64 * 1024 * 1024,
+      keepCounts: true,
     },
 
     async add(job) {

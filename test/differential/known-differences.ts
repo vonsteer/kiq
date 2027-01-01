@@ -88,6 +88,17 @@ export const knownDifferences: KnownDifference[] = [
         : ['starts', 'events'].includes(path) && isDeepStrictEqual(sorted(expected), sorted(actual)),
   },
   {
+    name: 'a count of finished jobs has no effect on SQS',
+    comparisons: ['sqs'],
+    scenarios: ['removeOnComplete and removeOnFail as a count'],
+    reason:
+      'DynamoDB cannot delete the oldest jobs in the write that finishes one, so SQS keeps finished jobs by age only.',
+    explains: ({ path, actual }) =>
+      /^jobs\.(good [12]|bad 1)\./.test(path) ||
+      (path === 'counts.completed' && actual === 4) ||
+      (path === 'counts.failed' && actual === 2),
+  },
+  {
     name: 'leases last whole seconds',
     comparisons: ['sqs'],
     scenarios: ['stalled job of a killed worker'],

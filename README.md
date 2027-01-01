@@ -93,24 +93,25 @@ await pool.end();
 
 ## Features
 
-| Feature                                                          | Example                                                           |
-| ---------------------------------------------------------------- | ----------------------------------------------------------------- |
-| [Retries with backoff and jitter](docs/retries.md)               | `{ attempts: 5, backoff: { type: 'exponential', delay: 1_000 } }` |
-| [Delays](docs/tasks.md#send-a-job)                               | `task.kiq(data, { delay: 60_000 })`                               |
-| [Send a job only once](docs/tasks.md#send-a-job-only-once)       | `task.kiq(data, { jobId: 'welcome:42' })`                         |
-| [Priorities](docs/tasks.md#send-a-job)                           | `task.kiq(data, { priority: 1 })`                                 |
-| [Results, cancel and run now](docs/tasks.md#follow-a-job)        | `await handle.result()`                                           |
-| [Progress that a retry can read](docs/tasks.md#save-progress)    | `await ctx.updateProgress(50)`                                    |
-| [Postgres transactions](docs/tasks.md#send-inside-a-transaction) | `backend.inTransaction(client, () => task.kiq(data))`             |
-| [Cron and interval schedules](docs/schedules.md)                 | `kiq.schedule(task, data, { name: 'daily', cron: '0 8 * * *' })`  |
-| [Rate limits](docs/workers.md#rate-limits)                       | `kiq.queue('api', { rateLimit: { max: 4, durationMs: 15_000 } })` |
-| [Time limits](docs/retries.md#time-limits)                       | `{ timeoutMs: 30_000 }`                                           |
-| [Pause a queue](docs/workers.md#pause)                           | `await kiq.pause({ queue: 'api' })`                               |
-| [Dashboard](docs/dashboard.md)                                   | `app.use('/queues', createDashboard({ kiq, queues, authorize }))` |
-| [Graceful shutdown](docs/workers.md#shut-down)                   | `await worker.close()`                                            |
-| [Payloads over the limit, in S3](docs/big-payloads.md)           | `s3Payloads({ client, bucket })`                                  |
-| [OpenTelemetry tracing](docs/tracing.md)                         | `createKiq({ backend, middleware: [tracing] })`                   |
-| [Tests without a database](docs/testing.md)                      | `memoryBackend()`                                                 |
+| Feature                                                             | Example                                                           |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| [Retries with backoff and jitter](docs/retries.md)                  | `{ attempts: 5, backoff: { type: 'exponential', delay: 1_000 } }` |
+| [Delays](docs/tasks.md#send-a-job)                                  | `task.kiq(data, { delay: 60_000 })`                               |
+| [Send a job only once](docs/tasks.md#send-a-job-only-once)          | `task.kiq(data, { jobId: 'welcome:42' })`                         |
+| [Priorities](docs/tasks.md#send-a-job)                              | `task.kiq(data, { priority: 1 })`                                 |
+| [Keep the newest finished jobs](docs/tasks.md#keep-the-newest-jobs) | `task.kiq(data, { keepCompletedCount: 100 })`                     |
+| [Results, cancel and run now](docs/tasks.md#follow-a-job)           | `await handle.result()`                                           |
+| [Progress that a retry can read](docs/tasks.md#save-progress)       | `await ctx.updateProgress(50)`                                    |
+| [Postgres transactions](docs/tasks.md#send-inside-a-transaction)    | `backend.inTransaction(client, () => task.kiq(data))`             |
+| [Cron and interval schedules](docs/schedules.md)                    | `kiq.schedule(task, data, { name: 'daily', cron: '0 8 * * *' })`  |
+| [Rate limits](docs/workers.md#rate-limits)                          | `kiq.queue('api', { rateLimit: { max: 4, durationMs: 15_000 } })` |
+| [Time limits](docs/retries.md#time-limits)                          | `{ timeoutMs: 30_000 }`                                           |
+| [Pause a queue](docs/workers.md#pause)                              | `await kiq.pause({ queue: 'api' })`                               |
+| [Dashboard](docs/dashboard.md)                                      | `app.use('/queues', createDashboard({ kiq, queues, authorize }))` |
+| [Graceful shutdown](docs/workers.md#shut-down)                      | `await worker.close()`                                            |
+| [Payloads over the limit, in S3](docs/big-payloads.md)              | `s3Payloads({ client, bucket })`                                  |
+| [OpenTelemetry tracing](docs/tracing.md)                            | `createKiq({ backend, middleware: [tracing] })`                   |
+| [Tests without a database](docs/testing.md)                         | `memoryBackend()`                                                 |
 
 ## Backends
 

@@ -690,20 +690,36 @@ describe('reading jobs', () => {
 });
 
 describe('removeOnComplete and removeOnFail', () => {
-  it.each<[JobOptions['removeOnComplete'], number | undefined, JobOptions['removeOnComplete']]>([
-    [true, 0, true],
-    [0, 0, true],
-    [{ count: 0 }, 0, true],
-    [{ age: 60, count: 5 }, 60_000, { age: 60 }],
-    [{ count: 5 }, undefined, undefined],
-    [100, undefined, undefined],
-    [false, undefined, undefined],
-  ])('takes %j', async (keep, keepMs, shown) => {
+  type Remove = JobOptions['removeOnComplete'];
+
+  it.each<[Remove, { ms?: number; count?: number }, Remove]>([
+    [true, { ms: 0 }, true],
+    [0, { ms: 0 }, true],
+    [{ count: 0 }, { ms: 0 }, true],
+    [{ age: 0, count: 5 }, { ms: 0, count: 5 }, true],
+    [
+      { age: 60, count: 5 },
+      { ms: 60_000, count: 5 },
+      { age: 60, count: 5 },
+    ],
+    [{ age: 60 }, { ms: 60_000 }, { age: 60 }],
+    [{ count: 5 }, { count: 5 }, 5],
+    [100, { count: 100 }, 100],
+    [-1, {}, undefined],
+    [false, {}, undefined],
+  ])('takes %j', async (keep, { ms, count }, shown) => {
     const { queue, kiq } = createQueue({ defaultJobOptions: { removeOnComplete: keep } });
     const { id, opts } = await queue.add({}, { removeOnFail: keep });
-    const record = await kiq.get({ queue: 'mail', id });
-    expect([record?.opts.keepCompletedMs, record?.opts.keepFailedMs]).toEqual([keepMs, keepMs]);
+    const stored = (await kiq.get({ queue: 'mail', id }))?.opts;
+    expect([stored?.keepCompletedMs, stored?.keepFailedMs]).toEqual([ms, ms]);
+    expect([stored?.keepCompletedCount, stored?.keepFailedCount]).toEqual([count, count]);
     expect([opts.removeOnComplete, opts.removeOnFail]).toEqual([shown, shown]);
+  });
+
+  it('ignores a count that the backend cannot follow', async () => {
+    const queue = new Queue('mail', { kiq: testKiq({ backend: limitedBackend({ keepCounts: false }) }) });
+    const { opts } = await queue.add({}, { removeOnComplete: 100, removeOnFail: { age: 60, count: 5 } });
+    expect(opts).toMatchObject({ removeOnComplete: undefined, removeOnFail: { age: 60 } });
   });
 });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createKiq } from '../src/kiq.js';
 import type { Backend, JobOptions, JobRef, Lease, NewJob } from '../src/types.js';
 
 export interface ConformanceSetup {
@@ -55,6 +56,21 @@ async function claimOne(args: { backend: Backend; queue: string; leaseMs?: numbe
   const [lease] = await claimJobs({ ...args, count: 1 });
   if (!lease) throw new Error('nothing was claimed');
   return lease;
+}
+
+/** Adds a job to a queue without others, and lets it complete, or fail with `error`. */
+async function finishJob(args: {
+  backend: Backend;
+  queue: string;
+  id: string;
+  opts?: JobOptions;
+  error?: string;
+}): Promise<void> {
+  const { backend, queue, error } = args;
+  expect(await backend.add(newJob(args))).toMatchObject({ created: true });
+  const lease = await claimOne({ backend, queue });
+  await (error === undefined ? backend.complete({ lease, result: null }) : backend.fail({ lease, error }));
+  await sleep(3);
 }
 
 async function waitUntilMissing(backend: Backend, ref: JobRef): Promise<void> {
@@ -278,6 +294,63 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       expect(await backend.get(job)).toBeNull();
       expect(await backend.add(job)).toMatchObject({ created: true });
       expect((await claimOne({ backend, queue })).job).toMatchObject({ id: 'again', attemptsMade: 1 });
+    });
+
+    it('10c. keeps only the newest finished jobs of a state, or rejects the count', async () => {
+      const queue = await makeQueue();
+      if (!backend.capabilities.keepCounts) {
+        const job = { queue, name: 'test', data: null, opts: { keepFailedCount: 1 } };
+        await expect(createKiq({ backend }).add(job)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+        return;
+      }
+      const kept = async (state: 'completed' | 'failed') =>
+        (await backend.list({ queue, state, limit: 10 })).map(({ id }) => id);
+
+      for (const id of ['a', 'b']) await finishJob({ backend, queue, id });
+      await finishJob({ backend, queue, id: 'x', opts: { keepFailedCount: 1 }, error: 'boom' });
+      await finishJob({ backend, queue, id: 'c', opts: { keepCompletedCount: 2, keepFailedCount: 1 } });
+      expect(await kept('completed')).toEqual(['b', 'c']);
+      expect(await kept('failed')).toEqual(['x']);
+      expect(await backend.counts({ queue })).toMatchObject({ completed: 2, failed: 1 });
+      expect(await backend.get({ queue, id: 'a' })).toBeNull();
+      await finishJob({ backend, queue, id: 'a', opts: { keepCompletedCount: 2 } });
+      expect(await kept('completed')).toEqual(['c', 'a']);
+
+      expect(await backend.runNow({ queue, id: 'x' })).toBe(true);
+      const again = await claimOne({ backend, queue });
+      await finishJob({ backend, queue, id: 'y', opts: { keepFailedCount: 1 }, error: 'boom' });
+      expect(await backend.get({ queue, id: 'x' })).toMatchObject({ state: 'active' });
+      await backend.fail({ lease: again, error: 'boom' });
+      expect(await kept('failed')).toEqual(['x']);
+
+      await finishJob({ backend, queue, id: 'none', opts: { keepCompletedCount: 0 } });
+      expect(await kept('completed')).toEqual(['c', 'a']);
+    });
+
+    it('10d. does not count expired jobs as kept', async () => {
+      if (!backend.capabilities.keepCounts) return;
+      const queue = await makeQueue();
+      const id = (name: string) => ({ backend, queue, id: name });
+      await finishJob(id('a'));
+      await finishJob({ ...id('short'), opts: { keepCompletedMs: 50 } });
+      await waitUntilMissing(backend, { queue, id: 'short' });
+      await finishJob({ ...id('b'), opts: { keepCompletedCount: 2 } });
+      expect(await backend.counts({ queue })).toMatchObject({ completed: 2 });
+      expect(await backend.get({ queue, id: 'a' })).toMatchObject({ state: 'completed' });
+      await finishJob({ ...id('last'), opts: { keepCompletedCount: 5, keepCompletedMs: 50 } });
+      await waitUntilMissing(backend, { queue, id: 'last' });
+    });
+
+    it('10e. ends with the count when many jobs finish at once', async () => {
+      if (!backend.capabilities.keepCounts) return;
+      const queue = await makeQueue();
+      const opts = { keepCompletedCount: 3 };
+      await Promise.all(Array.from({ length: 40 }, () => backend.add(newJob({ queue, opts }))));
+      const leases = await claimJobs({ backend, queue, count: 40 });
+      await Promise.all(leases.map((lease) => backend.complete({ lease, result: null })));
+      await finishJob({ backend, queue, id: 'last', opts });
+      expect(await backend.counts({ queue })).toMatchObject({ completed: 3 });
+      expect(await backend.get({ queue, id: 'last' })).toMatchObject({ state: 'completed' });
     });
 
     it('11. removes waiting and delayed jobs only', async () => {

@@ -1,6 +1,6 @@
-import type { Backoff, JobOptions } from '../../types.js';
+import type { BackendCapabilities, Backoff, JobOptions } from '../../types.js';
 import { fromKiqBackoff, isBuiltIn, toCustomBackoff } from '../custom-backoff.js';
-import { fromKeepMs, KEEP_KEYS, type KeepJobs, toKeepMs } from '../keep-jobs.js';
+import { KEEP_KEYS, type KeepJobs, type RemoveOption, toKeepOptions, toRemoveOption } from '../keep-jobs.js';
 import { checkedJobId } from './job-id.js';
 import { assertSupportedKeys, unsupported } from './unsupported.js';
 
@@ -23,8 +23,8 @@ export interface JobsOptions {
   /** A number is a fixed delay in milliseconds. */
   backoff?: number | BackoffOptions;
   priority?: number;
-  removeOnComplete?: boolean | number | KeepJobs;
-  removeOnFail?: boolean | number | KeepJobs;
+  removeOnComplete?: RemoveOption;
+  removeOnFail?: RemoveOption;
 }
 
 export type DefaultJobOptions = Omit<JobsOptions, 'jobId'>;
@@ -41,27 +41,31 @@ const SUPPORTED: readonly (keyof JobsOptions)[] = [
 ];
 const PRIORITY_LIMIT = 2 ** 21 - 1;
 
-export function toKiqOptions(opts: JobsOptions): JobOptions {
+export function toKiqOptions(opts: JobsOptions, capabilities: BackendCapabilities): JobOptions {
   assertSupportedKeys({ given: opts, supported: SUPPORTED });
-  const { jobId, delay, attempts, backoff, priority } = opts;
-  const keepCompletedMs = toCheckedKeepMs('removeOnComplete', opts.removeOnComplete);
-  const keepFailedMs = toCheckedKeepMs('removeOnFail', opts.removeOnFail);
-  const converted: JobOptions = { attempts: Math.max(attempts ?? 1, 1) };
+  const { jobId, delay, attempts, backoff, priority, removeOnComplete, removeOnFail } = opts;
+  assertKeepKeys('removeOnComplete', removeOnComplete);
+  assertKeepKeys('removeOnFail', removeOnFail);
+  const converted: JobOptions = {
+    attempts: Math.max(attempts ?? 1, 1),
+    ...toKeepOptions({ removeOnComplete, removeOnFail, capabilities }),
+  };
   if (jobId) converted.jobId = checkedJobId(jobId);
   if (delay !== undefined) converted.delay = delay;
   if (backoff !== undefined) converted.backoff = toKiqBackoff(backoff);
   if (priority !== undefined) converted.priority = checkedPriority(priority);
-  if (keepCompletedMs !== undefined) converted.keepCompletedMs = keepCompletedMs;
-  if (keepFailedMs !== undefined) converted.keepFailedMs = keepFailedMs;
   return converted;
 }
 
 export function fromKiqOptions(opts: JobOptions): JobsOptions {
-  const { keepCompletedMs, keepFailedMs, timeoutMs: _, backoff, ...same } = opts;
+  const { keepCompletedMs, keepFailedMs, keepCompletedCount, keepFailedCount, timeoutMs: _, ...rest } = opts;
+  const { backoff, ...same } = rest;
   const converted: JobsOptions = same;
+  const removeOnComplete = toRemoveOption({ ms: keepCompletedMs, count: keepCompletedCount });
+  const removeOnFail = toRemoveOption({ ms: keepFailedMs, count: keepFailedCount });
   if (backoff) converted.backoff = fromKiqBackoff(backoff);
-  if (keepCompletedMs !== undefined) converted.removeOnComplete = fromKeepMs(keepCompletedMs);
-  if (keepFailedMs !== undefined) converted.removeOnFail = fromKeepMs(keepFailedMs);
+  if (removeOnComplete !== undefined) converted.removeOnComplete = removeOnComplete;
+  if (removeOnFail !== undefined) converted.removeOnFail = removeOnFail;
   return converted;
 }
 
@@ -76,9 +80,8 @@ export function toKiqBackoff(backoff: number | BackoffOptions): Backoff {
   return { type, delay, jitter };
 }
 
-function toCheckedKeepMs(name: string, keep: boolean | number | KeepJobs | undefined): number | undefined {
+function assertKeepKeys(name: string, keep: RemoveOption | undefined): void {
   if (typeof keep === 'object') assertSupportedKeys({ given: keep, supported: KEEP_KEYS, path: `${name}.` });
-  return toKeepMs(keep);
 }
 
 function checkedPriority(priority: number): number {

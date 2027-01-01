@@ -9,6 +9,7 @@
 | Rate limits                       | Yes                      | Yes                   | Yes                                     | No               |
 | Run a job now                     | Yes                      | Yes                   | Yes                                     | No               |
 | Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
+| Keep the newest finished jobs     | Yes                      | Yes                   | No                                      | No               |
 | `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
 | Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
 
@@ -30,7 +31,9 @@ for (const sql of migrations()) await pool.query(sql);
 
 It creates the schema `kiq`. Pass another name to both `migrations('jobs')` and `postgresBackend({ pool, schema: 'jobs' })`. Tested on Postgres 15, 18 and 19.
 
-Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second and the third.
+Each statement runs once. A new version of kiq only adds statements at the end of the list, so after an upgrade run the ones you don't have yet. Version 0.3 adds the second and the third, and version 0.4.2 adds the fourth.
+
+The fourth creates an index on `kiq.jobs`, for [`keepCompletedCount` and `keepFailedCount`](tasks.md#keep-the-newest-jobs). Postgres blocks writes to the table while it builds the index. If you keep many jobs, first create the same index yourself with `CREATE INDEX CONCURRENTLY`. The migration then does nothing.
 
 While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
 

@@ -30,6 +30,9 @@ end
 local function leave(state, member)
   redis.call('ZREM', base .. state, member)
   redis.call('ZREM', base .. 'age:' .. state, withoutRunAt(member))
+  if state == 'completed' or state == 'failed' then
+    redis.call('ZREM', base .. 'finished:' .. state, member)
+  end
 end
 
 local function move(member, from, to, score)

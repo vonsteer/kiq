@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { type MemoryEntry, memoryBackend, memoryKey } from '../src/backends/memory.js';
+import { memoryBackend } from '../src/backends/memory.js';
+import { type MemoryEntry, memoryKey } from '../src/backends/memory-entry.js';
 import { newJob, runConformance } from './conformance.js';
 
 runConformance({
