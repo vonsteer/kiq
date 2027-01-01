@@ -2,8 +2,8 @@ import type { PutCommandInput } from '@aws-sdk/lib-dynamodb';
 import { refKey } from '../../children.js';
 import { decodeJob, parseJson, readNumber, readObject } from '../../codec.js';
 import { jsonBytes } from '../../payload.js';
-import { expiryOf } from '../../retention.js';
-import type { JobOptions, JobRecord, JobRef, NewJob } from '../../types.js';
+import { expiryOf, keepCountOf } from '../../retention.js';
+import type { JobRecord, JobRef, NewJob } from '../../types.js';
 import { ttlAttribute } from './table.js';
 import type { Key } from './update.js';
 
@@ -49,7 +49,7 @@ export function failedItem({ job, error }: { job: JobRecord; error: string }): R
   return {
     ...job,
     ...jobKey(job),
-    ...finishedFields({ opts: job.opts, outcome: { state: 'failed', error } }),
+    ...finishedFields({ job, outcome: { state: 'failed', error } }),
     data: JSON.stringify(job.data),
     progress: JSON.stringify(job.progress),
     position: nextPosition(job.createdAt),
@@ -57,15 +57,23 @@ export function failedItem({ job, error }: { job: JobRecord; error: string }): R
 }
 
 export function finishedFields(args: {
-  opts: JobOptions;
+  job: Pick<NewJob, 'queue' | 'opts'>;
   outcome: { state: 'completed'; result: string } | { state: 'failed'; error: string };
 }): Record<string, unknown> & { expiresAtMs: number; finishedAt: number } {
-  const { opts, outcome } = args;
+  const { job, outcome } = args;
+  const { opts, queue } = job;
+  const { state } = outcome;
   const finishedAt = Date.now();
-  const expiry = expiryOf({ opts, state: outcome.state, finishedAt });
+  const expiry = expiryOf({ opts, state, finishedAt });
   const expiresAtMs = Math.min(expiry, Number.MAX_SAFE_INTEGER);
   const stored = outcome.state === 'failed' ? { ...outcome, error: shorten(outcome.error) } : outcome;
-  return { ...stored, finishedAt, expiresAtMs, [ttlAttribute]: Math.ceil(expiresAtMs / 1_000) };
+  const kept = keepCountOf({ opts, state }) === undefined ? {} : { keptIn: keptIn({ queue, state }) };
+  return { ...stored, ...kept, finishedAt, expiresAtMs, [ttlAttribute]: Math.ceil(expiresAtMs / 1_000) };
+}
+
+/** Groups the finished jobs that are counted together. */
+export function keptIn({ queue, state }: { queue: string; state: 'completed' | 'failed' }): string {
+  return `${state}#${queue}`;
 }
 
 export function shorten(error: string): string {

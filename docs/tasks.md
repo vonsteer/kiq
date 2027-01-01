@@ -54,7 +54,7 @@ When this job completes, only the 100 newest completed jobs of its queue stay, t
 - The time limits still apply, so a job can go before the count is reached.
 - Use the same count for every job of a queue. Each job applies its own count when it finishes.
 - When many jobs finish at the same moment, a few more can stay until the next one finishes. One job deletes at most 1,000 others.
-- SQS doesn't have this, and `add` throws `KiqUnsupportedError`.
+- On SQS this is [off by default, because it costs extra](backends.md#keep-the-newest-jobs), and `add` throws `KiqUnsupportedError`.
 
 ## Send a job only once
 

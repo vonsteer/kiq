@@ -6,7 +6,7 @@ import type { Failure } from './message.js';
 import { ttlAttribute } from './table.js';
 import type { Change } from './update.js';
 
-const FINISHED_ATTRIBUTES = ['finishedAt', 'error', 'expiresAtMs', ttlAttribute];
+const FINISHED_ATTRIBUTES = ['finishedAt', 'error', 'expiresAtMs', 'keptIn', ttlAttribute];
 
 /** Makes a job due under a new version. Returns the job and the version that its message needs. */
 export type RunNow = (

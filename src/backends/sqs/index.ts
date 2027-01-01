@@ -17,6 +17,17 @@ import { trackedMode } from './tracked.js';
 
 export { tableDefinition, ttlAttribute } from './table.js';
 
+export interface SqsTrackingOptions {
+  client: DynamoDBClient;
+  table: string;
+  except?: readonly string[];
+  /**
+   * Allows `keepCompletedCount` and `keepFailedCount`. Needs an index and the permission to query it. Each
+   * finished job with a count costs three more writes.
+   */
+  keepCounts?: boolean;
+}
+
 export interface SqsBackendOptions {
   client: SQSClient;
   /** The FIFO queue of a kiq queue. Quiet kiq queues can share one. `level` is 0 without `priorities`. */
@@ -28,7 +39,7 @@ export interface SqsBackendOptions {
   /** The FIFO dead-letter queue of a kiq queue. Gets a copy of each job that fails for good. */
   deadLettersUrl?: (queue: string) => string;
   /** Keeps a row per job in DynamoDB, for everything SQS can't tell. `except` lists queues to leave out. */
-  tracking?: { client: DynamoDBClient; table: string; except?: readonly string[] };
+  tracking?: SqsTrackingOptions;
 }
 
 /** The attributes of the FIFO queues that `jobsUrl` and `deadLettersUrl` return. */
@@ -47,9 +58,6 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
   const { client, delaysUrl, deadLettersUrl, tracking } = options;
   const levels = createLevels(options);
   const mail = createMail({ client, jobsUrl: levels.urlOf, delaysUrl, deadLettersUrl });
-  const rows = tracking && createRows(tracking);
-  const light = lightMode({ mail, rows });
-  const tracked = rows && trackedMode({ mail, rows });
   const bell = createBell();
   const lanes = new Map<string, Lane>();
   let waiting = 0;
@@ -62,6 +70,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     bell.ringAll();
   }
 
+  const rows = tracking && createRows({ ...tracking, onError: report });
+  const light = lightMode({ mail, rows });
+  const tracked = rows && trackedMode({ mail, rows });
   const delays = createDelays({ client, url: delaysUrl, mail, isWanted: () => waiting > 0, onError: report });
 
   function isTracked(queue: string): boolean {
@@ -134,6 +145,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       maxPayloadBytes: MAX_PAYLOAD_BYTES,
       deduplication: tracking !== undefined,
       flows: tracking !== undefined,
+      keepCounts: tracking?.keepCounts === true,
       batchesAdds: true,
     },
 
