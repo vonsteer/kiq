@@ -1,4 +1,9 @@
-import { Job as BullJob, Queue as BullQueue, Worker as BullWorker } from 'bullmq';
+import {
+  Job as BullJob,
+  Queue as BullQueue,
+  QueueEvents as BullQueueEvents,
+  Worker as BullWorker,
+} from 'bullmq';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
 import {
@@ -6,6 +11,7 @@ import {
   Job,
   Queue,
   QueueEvents,
+  type QueueEventsOptions,
   type QueueOptions,
   UnrecoverableError,
   Worker,
@@ -78,8 +84,7 @@ describe('constructors', () => {
     expect(() => new Queue('q', lifo)).toThrow(unsupported('lifo'));
   });
 
-  it('do not exist for QueueEvents and FlowProducer', () => {
-    expect(() => new QueueEvents('q', { kiq })).toThrow(unsupported('QueueEvents'));
+  it('do not exist for FlowProducer', () => {
     expect(() => new FlowProducer({ kiq })).toThrow(unsupported('FlowProducer'));
   });
 });
@@ -826,6 +831,68 @@ describe('Worker', () => {
   });
 });
 
+describe('QueueEvents', () => {
+  it('hears what workers in other processes do', async () => {
+    const backend = memoryBackend();
+    const events = new QueueEvents('q', { kiq: testKiq({ backend, events: true }) });
+    const heard: unknown[] = [];
+    for (const type of ['active', 'progress', 'completed', 'failed', 'stalled'] as const) {
+      events.on(type, (args: object) => heard.push({ type, ...args }));
+    }
+    await events.waitUntilReady();
+    const workerKiq = testKiq({ backend, events: true });
+    startWorker(
+      async (job) => {
+        if (job.name === 'bad') throw new Error('boom');
+        await job.updateProgress(50);
+      },
+      { kiq: workerKiq },
+    );
+    const jobs = new Queue('q', { kiq: workerKiq });
+    await jobs.add('good', 1, { jobId: 'a' });
+    await jobs.add('bad', 1, { jobId: 'b', attempts: 2 });
+    await advance(100);
+    const message = JSON.stringify({ type: 'stalled', id: 'c', queue: 'q', name: 'x' });
+    await backend.events?.publish({ queue: 'q', message });
+    await events.close();
+    expect(heard).toEqual([
+      { type: 'active', jobId: 'a', prev: 'waiting' },
+      { type: 'progress', jobId: 'a' },
+      { type: 'completed', jobId: 'a', prev: 'active' },
+      { type: 'active', jobId: 'b', prev: 'waiting' },
+      { type: 'active', jobId: 'b', prev: 'waiting' },
+      { type: 'failed', jobId: 'b', failedReason: 'boom', prev: 'active' },
+      { type: 'stalled', jobId: 'c' },
+    ]);
+  });
+
+  it('needs a kiq with events, and refuses what it does not have', () => {
+    const none: Partial<QueueEventsOptions> = {};
+    expect(() => Reflect.construct(QueueEvents, ['q', none])).toThrow(MISSING_KIQ);
+    expect(() => new QueueEvents('q', { kiq })).toThrow('need createKiq({ events: true })');
+    const withEvents = testKiq({ events: true });
+    const fromStart = { kiq: withEvents, lastEventId: '0' };
+    expect(() => new QueueEvents('q', fromStart)).toThrow(unsupported('lastEventId'));
+    const events = new QueueEvents('q', { kiq: withEvents, blockingTimeout: 1, prefix: 'p' });
+    expect(() => Reflect.apply(events.on, events, ['added', () => {}])).toThrow(
+      unsupported('the added event'),
+    );
+    expect(() => events.run()).toThrow(unsupported('run'));
+  });
+
+  it('reports errors to its listeners, or to the console', async () => {
+    const backend = memoryBackend();
+    const events = new QueueEvents('q', { kiq: testKiq({ backend, events: true }) });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const heard: string[] = [];
+    await backend.events?.publish({ queue: 'q', message: 'nope' });
+    events.on('error', (error) => heard.push(error.message));
+    await backend.events?.publish({ queue: 'q', message: 'nope' });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual(['stored JSON does not parse']);
+  });
+});
+
 describe('methods that kiq does not have', () => {
   const PRIVATE = new Set([
     ...['constructor', 'emit', 'on', 'off', 'once', 'createBackend', 'base64Name', 'clientName'],
@@ -836,7 +903,7 @@ describe('methods that kiq does not have', () => {
     ...['getUnrecoverableErrorMessage', 'handleCompleted', 'handleFailed', 'stalledChecker'],
     ...['whenCurrentJobsFinished', 'retryIfFailed', 'moveStalledJobsToWait', 'moveLimitedBackToWait'],
     ...['shouldRetryJob', 'getSpanOperation', 'recordJobMetrics', 'isInState', 'validateOptions'],
-    ...['updateStacktrace', 'setSpanJobAttributes'],
+    ...['updateStacktrace', 'setSpanJobAttributes', 'consumeEvents'],
   ]);
 
   function publicMethods(prototype: object): string[] {
@@ -856,6 +923,7 @@ describe('methods that kiq does not have', () => {
       [BullQueue.prototype, queue],
       [BullWorker.prototype, startWorker(async () => 1)],
       [BullJob.prototype, await queue.add('a', 1)],
+      [BullQueueEvents.prototype, new QueueEvents('q', { kiq: testKiq({ events: true }) })],
     ] as const;
     for (const [theirs, ours] of targets) {
       const missing = publicMethods(theirs).filter((name) => typeof Reflect.get(ours, name) !== 'function');

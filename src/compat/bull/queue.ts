@@ -1,3 +1,4 @@
+import type { QueueEvents } from '../../events.js';
 import { toError } from '../../run-job.js';
 import type { Ctx } from '../../task.js';
 import type { JobRecord, JobOptions as KiqJobOptions } from '../../types.js';
@@ -7,7 +8,7 @@ import { runAllNow } from '../run-all.js';
 import { setContext } from '../running-jobs.js';
 import type { Untyped } from '../untyped.js';
 import { bullBackoffDelay } from './backoff.js';
-import { emitSafely, forwardEvents } from './events.js';
+import { emitSafely, forwardEvents, forwardGlobalEvents } from './events.js';
 import { Job } from './job.js';
 import { assertQueueOptions, toKiqOptions } from './options.js';
 import { callHandler, DEFAULT_JOB_NAME, parseProcessArgs } from './process-args.js';
@@ -48,6 +49,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
   readonly #repeatables: Map<string, Repeatable> = new Map();
   readonly #workers: Worker[] = [];
   readonly #closed: PromiseWithResolvers<void> = Promise.withResolvers();
+  #globalEvents: QueueEvents | undefined;
   #runsScheduler = false;
   #paused = false;
 
@@ -62,7 +64,11 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     this.#defaults = defaultJobOptions;
     this.#settings = settings;
     this.on('error', () => {});
-    this.on('newListener', assertSupportedEvent);
+    this.on('newListener', (event) => {
+      assertSupportedEvent(event);
+      if (!String(event).startsWith('global:')) return;
+      this.#globalEvents ??= forwardGlobalEvents({ kiq, queue: this });
+    });
   }
 
   get client(): never {
@@ -121,7 +127,9 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
     return runAllNow({ kiq: this.kiq, queue: this.name, state: 'failed' });
   }
 
+  /** Waits until the listeners for `global:` events hear them. */
   async isReady(): Promise<this> {
+    await this.#globalEvents?.ready();
     return this;
   }
 
@@ -238,6 +246,7 @@ export class Queue<T = Untyped> extends QueueGetters<T> {
 
   async #close(timeoutMs: number): Promise<void> {
     await Promise.all(this.#workers.map((worker) => worker.close(timeoutMs)));
+    await this.#globalEvents?.close();
     if (this.#runsScheduler) await this.kiq.stopScheduler();
     this.#closed.resolve();
     emitSafely(this, () => this.emit('close'));

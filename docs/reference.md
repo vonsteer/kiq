@@ -11,6 +11,7 @@ Your editor shows the types and a short description of everything here.
 | `middleware`   | Wraps sending and running. See [Tracing](tracing.md)                        |
 | `logger`       | An object with `debug`, `info`, `warn` and `error`. `console` if left out   |
 | `idleWait`     | `{ minMs, maxMs }` between looks at an empty queue. 1 s and 5 s if left out |
+| `events`       | `true` lets workers send [events](events.md) to other processes             |
 
 ## `Kiq`
 
@@ -25,6 +26,7 @@ Your editor shows the types and a short description of everything here.
 | `queue(name, { rateLimit })`                | Sets a [rate limit](workers.md#rate-limits)                                |
 | `pause({ queue })`, `resume({ queue })`     | [Pauses](workers.md#pause) a queue in every process                        |
 | `pausedQueues()`                            | Lists the paused queues                                                    |
+| `events({ queue })`                         | Listens to the [events](events.md) of a queue from every process           |
 | `schedule(task, data, { name, cron, tz? })` | Adds a [schedule](schedules.md). Takes `every` in place of `cron` and `tz` |
 | `unschedule(name)`                          | Stops a schedule in this process and removes its next job                  |
 | `worker(options)`                           | Creates a [worker](workers.md)                                             |
@@ -95,6 +97,6 @@ Each has a `code`, so you can check it without the class.
 | `@vonsteer/kiq/s3`            | `s3Payloads`                                       | `@aws-sdk/client-s3`                                                       |
 | `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)   |                                                                            |
 | `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                          |                                                                            |
-| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker` and `Job` of BullMQ              |                                                                            |
+| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker`, `QueueEvents`, `Job` of BullMQ  |                                                                            |
 | `@vonsteer/kiq/nestjs/bull`   | `BullModule`, `Processor`, ... of `@nestjs/bull`   | `@nestjs/common`, `@nestjs/core`                                           |
 | `@vonsteer/kiq/nestjs/bullmq` | `BullModule`, `Processor`, ... of `@nestjs/bullmq` | `@nestjs/common`, `@nestjs/core`                                           |

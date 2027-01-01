@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createBell } from '../../bell.js';
 import { skipCorrupt } from '../../codec.js';
+import { createRemoteBell } from '../../remote-bell.js';
 import { expiryOf, keepCountOf } from '../../retention.js';
 import type { Backend, JobOptions, JobRef, Lease } from '../../types.js';
 import type { RedisClient } from './client.js';
 import { decodeHash, encodeChange, readList } from './decode.js';
 import { type QueueScript, queueScripts, rateLimitScript, runScript } from './scripts.js';
-import { redisWakeUp } from './wake-up.js';
+import { createSubscriber } from './subscriber.js';
 
 export interface RedisBackendOptions {
   client: RedisClient;
@@ -21,18 +22,22 @@ type Ending = { state: 'completed'; result: unknown } | { state: 'failed'; error
 /** Keeps jobs in Redis or Valkey, on one server or a cluster. */
 export function redisBackend(options: RedisBackendOptions): Backend {
   const { client, prefix = 'kiq' } = options;
-  const { watch } = options.wakeUp === false ? createBell() : redisWakeUp({ client, channelOf: channelName });
+  const subscribe = createSubscriber(client);
+  const remoteBell = createRemoteBell({
+    subscribe: ({ queue, onMessage }) => subscribe({ channel: `${keysOf(queue)}wake`, onMessage }),
+  });
+  const { watch } = options.wakeUp === false ? createBell() : remoteBell;
 
-  function channelName(queue: string): string {
-    return `${prefix}:${hashTag(queue)}:wake`;
+  function keysOf(queue: string): string {
+    return `${prefix}:${hashTag(queue)}:`;
   }
 
   function wakeChannel(queue: string): string {
-    return options.wakeUp === false ? '' : channelName(queue);
+    return options.wakeUp === false ? '' : `${keysOf(queue)}wake`;
   }
 
   function run(name: QueueScript, queue: string, values: (string | number)[]): Promise<unknown> {
-    return runScript({ client, script: queueScripts[name], key: `${prefix}:${hashTag(queue)}:`, values });
+    return runScript({ client, script: queueScripts[name], key: keysOf(queue), values });
   }
 
   async function succeeds(name: QueueScript, queue: string, values: (string | number)[]): Promise<boolean> {
@@ -79,6 +84,7 @@ export function redisBackend(options: RedisBackendOptions): Backend {
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
       deduplication: true,
+      events: true,
     },
 
     async add(job) {
@@ -150,6 +156,13 @@ export function redisBackend(options: RedisBackendOptions): Backend {
     },
 
     watch,
+
+    events: {
+      async publish({ queue, message }) {
+        await run('publish', queue, [`${keysOf(queue)}events`, message]);
+      },
+      subscribe: ({ queue, onMessage }) => subscribe({ channel: `${keysOf(queue)}events`, onMessage }),
+    },
 
     async close() {},
   };

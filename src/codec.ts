@@ -3,6 +3,7 @@ import type {
   Backoff,
   CustomBackoff,
   Deduplication,
+  JobEvent,
   JobOptions,
   JobProgress,
   JobRecord,
@@ -36,6 +37,28 @@ export function skipCorrupt(decode: () => JobRecord): JobRecord[] {
   } catch (error) {
     if (error instanceof KiqCorruptJobError) return [];
     throw error;
+  }
+}
+
+export function decodeEvent(message: string): JobEvent {
+  const fields = readObject(parseJson(message), 'event');
+  const type = readString(fields, 'type');
+  const job = {
+    id: readString(fields, 'id'),
+    queue: readString(fields, 'queue'),
+    name: readString(fields, 'name'),
+  };
+  switch (type) {
+    case 'active':
+    case 'completed':
+    case 'stalled':
+    case 'progress':
+      return { type, ...job };
+    case 'failed':
+    case 'retrying':
+      return { type, ...job, error: readString(fields, 'error') };
+    default:
+      throw new KiqCorruptJobError(`unknown event ${type}`);
   }
 }
 

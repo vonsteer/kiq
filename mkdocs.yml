@@ -71,6 +71,7 @@ nav:
       - Tasks and jobs: tasks.md
       - Retries and failures: retries.md
       - Workers: workers.md
+      - Events: events.md
       - Schedules: schedules.md
       - Backends: backends.md
       - Dashboard: dashboard.md

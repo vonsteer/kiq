@@ -11,6 +11,7 @@
 | Pause a queue                     | Yes                      | Yes                   | Yes                                     | No               |
 | Keep the newest finished jobs     | Yes                      | Yes                   | No                                      | No               |
 | `deduplication`                   | Yes                      | Yes                   | Yes                                     | No               |
+| [Events](events.md)               | Yes                      | Yes                   | No                                      | No               |
 | `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                   | For 5 minutes    |
 | Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                            | Workers, at once |
 
@@ -38,7 +39,7 @@ The fourth creates an index on `kiq.jobs`, for [`keepCompletedCount` and `keepFa
 
 The fifth creates the table `kiq.deduplications`, for [`deduplication`](tasks.md#send-a-job-only-once).
 
-While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process.
+While a worker runs, the backend holds one connection of the pool to `LISTEN`. Set `wakeUp: false` to turn this off, for example behind PgBouncer in transaction mode, where `LISTEN` doesn't work. A pool with `max: 1` never listens, so its workers only hear about jobs from their own process. [`kiq.events()`](events.md) listens on the same connection, also with `wakeUp: false`, and throws on a pool with `max: 1`.
 
 ### Transactions
 
@@ -76,7 +77,7 @@ Both backends are the same code and store the same keys, so you can point `iored
 
 All keys of a queue share one hash tag, so a queue stays on one cluster slot. Set `maxmemory-policy noeviction`, or Redis can drop jobs. Without persistence (AOF), a Redis restart loses jobs.
 
-While a worker runs, the backend opens a second connection to subscribe. Set `wakeUp: false` to turn this off. If you limit a Redis user with ACLs, give it access to the channels `<prefix>:*`.
+While a worker runs, the backend opens a second connection to subscribe. Set `wakeUp: false` to turn this off. [`kiq.events()`](events.md) subscribes on the same connection, also with `wakeUp: false`. If you limit a Redis user with ACLs, give it access to the channels `<prefix>:*`.
 
 ## SQS
 

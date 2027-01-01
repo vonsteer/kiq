@@ -110,6 +110,7 @@ await pool.end();
 | [Pause a queue](docs/workers.md#pause)                              | `await kiq.pause({ queue: 'api' })`                               |
 | [Dashboard](docs/dashboard.md)                                      | `app.use('/queues', createDashboard({ kiq, queues, authorize }))` |
 | [Graceful shutdown](docs/workers.md#shut-down)                      | `await worker.close()`                                            |
+| [Events from every process](docs/events.md)                         | `kiq.events({ queue: 'api' }).on('completed', listener)`          |
 | [Payloads over the limit, in S3](docs/big-payloads.md)              | `s3Payloads({ client, bucket })`                                  |
 | [OpenTelemetry tracing](docs/tracing.md)                            | `createKiq({ backend, middleware: [tracing] })`                   |
 | [Tests without a database](docs/testing.md)                         | `memoryBackend()`                                                 |

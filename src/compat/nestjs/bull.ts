@@ -72,6 +72,11 @@ export const OnQueueFailed: ListenerDecorator = listenerDecorator('failed');
 export const OnQueueStalled: ListenerDecorator = listenerDecorator('stalled');
 export const OnQueueProgress: ListenerDecorator = listenerDecorator('progress');
 export const OnQueueWaiting: ListenerDecorator = listenerDecorator('waiting');
+export const OnGlobalQueueActive: ListenerDecorator = listenerDecorator('global:active');
+export const OnGlobalQueueCompleted: ListenerDecorator = listenerDecorator('global:completed');
+export const OnGlobalQueueFailed: ListenerDecorator = listenerDecorator('global:failed');
+export const OnGlobalQueueStalled: ListenerDecorator = listenerDecorator('global:stalled');
+export const OnGlobalQueueProgress: ListenerDecorator = listenerDecorator('global:progress');
 export const OnQueueError: () => MethodDecorator = () => listenerDecorator('error')();
 
 class BullExplorer implements OnModuleInit {

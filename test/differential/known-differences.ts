@@ -99,6 +99,14 @@ export const knownDifferences: KnownDifference[] = [
       (path === 'counts.failed' && actual === 2),
   },
   {
+    name: 'SQS has no events',
+    comparisons: ['sqs'],
+    scenarios: ['events in another process'],
+    reason: 'SQS gives each message to one receiver, so it cannot tell every process about a job.',
+    explains: ({ path, actual }) =>
+      path === 'refused' ? actual === 'events is not supported by the sqs backend' : actual === undefined,
+  },
+  {
     name: 'leases last whole seconds',
     comparisons: ['sqs'],
     scenarios: ['stalled job of a killed worker'],

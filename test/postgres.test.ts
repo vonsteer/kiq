@@ -220,6 +220,40 @@ it('keeps the listener while another worker still waits', async () => {
   await own.end();
 });
 
+it('ignores a late error of a connection it already gave back', async () => {
+  const own = openPool();
+  const clients: pg.PoolClient[] = [];
+  own.on('connect', (client) => void clients.push(client));
+  const listening = postgresBackend({ pool: own, schema });
+  const queue = randomUUID();
+  const first = listening.watch({ queue });
+  await first.wait({ max: 1, ms: 5_000, signal: never });
+  await first.close();
+  const second = listening.watch({ queue });
+  await second.wait({ max: 1, ms: 5_000, signal: never });
+  clients[0]?.emit('error', new Error('reset'));
+  const woken = second.wait({ max: 1, ms: 5_000, signal: never });
+  await backend.add(newJob({ queue }));
+  expect(await woken).toBe(true);
+  expect(clients).toHaveLength(2);
+  await second.close();
+  await own.end();
+});
+
+it('does not wake a worker for a job of another queue', async () => {
+  const watcher = backend.watch({ queue: randomUUID() });
+  await watcher.wait({ max: 1, ms: 5_000, signal: never });
+  const woken = watcher.wait({ max: 1, ms: 300, signal: never });
+  await backend.add(newJob({ queue: randomUUID() }));
+  expect(await woken).toBe(false);
+  await watcher.close();
+});
+
+it('refuses an event that is too big for NOTIFY', async () => {
+  const sending = backend.events?.publish({ queue: 'q', message: 'x'.repeat(8_000) });
+  await expect(sending).rejects.toThrow('the event is over 7,999 bytes');
+});
+
 describe('inTransaction', () => {
   const orders = createKiq({ backend, idleWait: { minMs: 5_000, maxMs: 5_000 } });
 

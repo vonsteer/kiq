@@ -10,6 +10,8 @@ kiq throws `KiqUnsupportedError` when it meets a feature it doesn't have. Search
 rg -n "\.log\(|lifo|global:|\.client\b|toKey\(" src
 ```
 
+`global:` events work if you pass `events: true` to `createKiq`, but [without the result of the job](compatibility.md#against-both).
+
 If you use `queue.client` to give jobs back on shutdown, delete that code: `queue.close()` waits for running jobs, and `queue.close(true)` gives them back at once.
 
 Files as processors don't work either. Pass a function. [Compatibility](compatibility.md) lists every feature.

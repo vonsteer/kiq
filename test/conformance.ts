@@ -662,6 +662,39 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       await watcher.close();
     });
 
+    it('16d. brings messages to every process that listens to the queue, in order', async () => {
+      const { events } = backend;
+      const other = (setup.otherProcess ?? backend).events;
+      expect(backend.capabilities.events ?? false).toBe(events !== undefined);
+      if (!events || !other) return;
+      const [queue, quiet] = [await makeQueue(), await makeQueue()];
+      const heard = { here: [''], there: [''], quiet: [''] };
+      const listenTo = async (bus: typeof events, name: keyof typeof heard) => {
+        const onMessage = (message: string) => void heard[name].push(message);
+        const of = name === 'quiet' ? quiet : queue;
+        const subscription = bus.subscribe({ queue: of, onMessage, onLost: () => {} });
+        await subscription.ready;
+        return subscription;
+      };
+      const here = await listenTo(events, 'here');
+      const there = await listenTo(other, 'there');
+      const nobody = await listenTo(events, 'quiet');
+
+      const many = Array.from({ length: 50 }, (_, index) => `message ${index}`);
+      const messages = ['first', 'same', 'same', '{"text":"é \\u0000 \n"}', ...many];
+      await other.publish({ queue, message: 'first' });
+      await Promise.all(messages.slice(1).map((message) => other.publish({ queue, message })));
+      await expect.poll(() => heard.there, { timeout: DEADLINE }).toEqual(['', ...messages]);
+      await expect.poll(() => heard.here, { timeout: DEADLINE }).toEqual(['', ...messages]);
+      here.close();
+      await events.publish({ queue, message: 'last' });
+      await expect.poll(() => heard.there.at(-1), { timeout: DEADLINE }).toBe('last');
+      expect(heard.here.at(-1)).not.toBe('last');
+      expect(heard.quiet).toEqual(['']);
+      there.close();
+      nobody.close();
+    });
+
     it('17. rejects a corrupted record', async () => {
       const queue = await makeQueue();
       const job = newJob({ queue });

@@ -8,10 +8,12 @@ import addSql from './add.sql';
 import claimSql from './claim.sql';
 import countsSql from './counts.sql';
 import { postgresDedupe, type Statement } from './dedupe.js';
+import { postgresEvents } from './events.js';
 import extendSql from './extend.sql';
 import finishSql from './finish.sql';
 import getSql from './get.sql';
 import listSql from './list.sql';
+import { createListen } from './listener.js';
 import nextRunAtSql from './next-run-at.sql';
 import pauseSql from './pause.sql';
 import pausedQueuesSql from './paused-queues.sql';
@@ -59,7 +61,10 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
   const { pool, schema = DEFAULT_SCHEMA } = options;
   const inSchema = schemaWriter(schema);
   const transactions = trackTransactions();
-  const wakeUp = options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema, transactions });
+  const listen = createListen(pool);
+  const wakeUp =
+    options.wakeUp === false ? createBell() : postgresWakeUp({ pool, schema, transactions, listen });
+  const canListen = pool.options.max > 1;
 
   function statement(sql: string, clientOf: () => Queryable = () => pool): Statement {
     const text = inSchema(sql);
@@ -143,6 +148,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       maxPayloadBytes: 64 * 1024 * 1024,
       keepCounts: true,
       deduplication: true,
+      events: canListen,
     },
 
     async add(job) {
@@ -246,6 +252,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
     },
 
     watch: wakeUp.watch,
+    ...(canListen && { events: postgresEvents({ pool, schema, listen }) }),
     inTransaction: transactions.run,
 
     async close() {},

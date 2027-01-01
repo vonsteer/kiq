@@ -87,8 +87,11 @@ export const WORKER_METHODS = [
 
 export const WORKER_STATICS = ['RateLimitError'] as const;
 
+export const QUEUE_EVENTS_METHODS = ['disconnect', 'getBackend', 'run', 'trace'] as const;
+
 export type JobMethod = (typeof JOB_METHODS)[number];
 export type JobStatic = (typeof JOB_STATICS)[number];
 export type QueueMethod = (typeof QUEUE_METHODS)[number];
 export type WorkerMethod = (typeof WORKER_METHODS)[number];
 export type WorkerStatic = (typeof WORKER_STATICS)[number];
+export type QueueEventsMethod = (typeof QUEUE_EVENTS_METHODS)[number];

@@ -91,6 +91,8 @@ export interface BackendCapabilities {
   /** Follows `keepCompletedCount` and `keepFailedCount`. */
   keepCounts?: boolean;
   deduplication?: boolean;
+  /** Has `events`, which `createKiq({ events: true })` needs. */
+  events?: boolean;
 }
 
 export interface JobRef {
@@ -128,6 +130,7 @@ export interface Backend {
   /** When the first waiting or delayed job may start, or `Infinity` without one. Left out if `watch` always tells. */
   nextRunAt?(args: { queue: string }): Promise<number>;
   watch(args: { queue: string }): Watcher;
+  readonly events?: EventBus;
   close(): Promise<void>;
 }
 
@@ -143,6 +146,38 @@ export interface WakeUp {
   /** Never rejects, because the job is already stored. */
   ring(args: { queue: string }): Promise<void>;
   watch(args: { queue: string }): Watcher;
+}
+
+interface JobEventFields {
+  id: string;
+  queue: string;
+  name: string;
+}
+
+export interface FailureEvent extends JobEventFields {
+  type: 'failed' | 'retrying';
+  /** The first 1,000 characters of the message. */
+  error: string;
+}
+
+export interface StepEvent extends JobEventFields {
+  type: 'active' | 'completed' | 'stalled' | 'progress';
+}
+
+/** What a worker in some process did with a job. Never has the data, the result or the progress. */
+export type JobEvent = StepEvent | FailureEvent;
+
+/** Sends messages to every process that listens to a queue. Nothing is stored, so messages can get lost. */
+export interface EventBus {
+  publish(args: { queue: string; message: string }): Promise<void>;
+  /** `onLost` runs once if messages stop coming after `ready`. They don't come back by themselves. */
+  subscribe(args: { queue: string; onMessage: (message: string) => void; onLost: () => void }): Subscription;
+}
+
+export interface Subscription {
+  /** Rejects if it can't listen. */
+  readonly ready: Promise<void>;
+  close(): void;
 }
 
 /** Keeps payloads that are too big for the backend. */

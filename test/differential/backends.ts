@@ -65,7 +65,11 @@ export function startProcess(backend: Backend): { kiq: Kiq; kill(): void } {
     get: (target, key) => (killed ? cutOff : Reflect.get(target, key)),
   });
   return {
-    kiq: createKiq({ backend: connection, idleWait: { minMs: 50, maxMs: 50 } }),
+    kiq: createKiq({
+      backend: connection,
+      idleWait: { minMs: 50, maxMs: 50 },
+      events: backend.capabilities.events === true,
+    }),
     kill() {
       killed = true;
     },

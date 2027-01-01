@@ -1,1 +1,0 @@
-LISTEN kiq_jobs;

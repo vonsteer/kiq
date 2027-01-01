@@ -1,3 +1,5 @@
+import type { QueueEvents } from '../../events.js';
+import type { Kiq } from '../../kiq.js';
 import { toError } from '../../run-job.js';
 import type { JobRecord } from '../../types.js';
 import type { Worker } from '../../worker.js';
@@ -15,6 +17,22 @@ export function emitSafely<T>(queue: Queue<T>, emit: () => void): void {
       console.error(errorFromListener);
     }
   }
+}
+
+/** Emits what the workers of every process do as Bull's `global:` events. */
+export function forwardGlobalEvents<T>({ kiq, queue }: { kiq: Kiq; queue: Queue<T> }): QueueEvents {
+  const events = kiq.events({ queue: queue.name });
+  events.on('active', ({ id }) => emitSafely(queue, () => queue.emit('global:active', id, 'waiting')));
+  events.on('completed', ({ id }) =>
+    emitSafely(queue, () => queue.emit('global:completed', id, undefined, 'active')),
+  );
+  events.on('failed', ({ id, error }) =>
+    emitSafely(queue, () => queue.emit('global:failed', id, error, 'active')),
+  );
+  events.on('stalled', ({ id }) => emitSafely(queue, () => queue.emit('global:stalled', id)));
+  events.on('progress', ({ id }) => emitSafely(queue, () => queue.emit('global:progress', id)));
+  events.on('error', (error) => emitSafely(queue, () => queue.emit('error', error)));
+  return events;
 }
 
 /** Emits what happens on a kiq worker as Bull events. */
