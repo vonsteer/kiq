@@ -14,7 +14,7 @@
 
 All of them have retries, schedules and delays of any length, and start a new job at once if a worker is idle. The same test suite, `test/conformance.ts`, runs on all of them. SQS runs it with DynamoDB.
 
-Use the database you already run. If you are on AWS and don't want to run a server, use SQS.
+Use the database you already run. If you are on AWS and don't want to run a server, use SQS. [Why kiq](why.md) compares what they cost and how fast they are.
 
 A wake-up can get lost, so workers also look for jobs after 1 s without any, and then up to every 5 s. You can change this with `idleWait` in `createKiq`. Delayed jobs and retries start on time on every backend.
 

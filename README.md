@@ -13,9 +13,18 @@
 [![node](https://img.shields.io/node/v/%40vonsteer%2Fkiq)](package.json)
 [![license](https://img.shields.io/npm/l/%40vonsteer%2Fkiq)](LICENSE)
 
-[Getting started](docs/getting-started.md) · [Guide](docs/tasks.md) · [Backends](docs/backends.md) · [From Bull](docs/migrating-from-bull.md) · [From BullMQ](docs/migrating-from-bullmq.md) · [API](docs/reference.md)
+[Why kiq](docs/why.md) · [Getting started](docs/getting-started.md) · [Guide](docs/tasks.md) · [Backends](docs/backends.md) · [From Bull](docs/migrating-from-bull.md) · [From BullMQ](docs/migrating-from-bullmq.md) · [API](docs/reference.md)
 
 </div>
+
+**Run 10 million jobs a month for $15 on SQS, or for nothing extra on a Postgres you already run, if it has room.** Two large Redis nodes cost $231 a month, busy or idle.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/icons/costs-dark.svg">
+  <img src="docs/icons/costs-light.svg" alt="Cost of 10 million jobs a month on AWS: nothing extra on a Postgres you already run, $15 on SQS, $34 on SQS with DynamoDB, $37 to $52 on two small servers and $185 to $251 on two large ones" width="740">
+</picture>
+
+[See how we counted](docs/why.md#how-we-counted), and [when a server is cheaper](docs/why.md#when-sqs-is-cheaper).
 
 ```ts
 const sendEmail = kiq.task('send-email', async ({ to }: { to: string }) => {
@@ -30,6 +39,19 @@ await sendEmail.kiq({ to: 'ada@example.com' });
 - 🔁 **Drop-in for Bull and BullMQ.** [Change the imports](#replace-bull-or-bullmq) and keep your processors, also with NestJS.
 - 🔒 **Transactions.** On Postgres, a job can commit together with your own data.
 - 📦 **Complete.** Retries, schedules, rate limits, time limits, pause and [more](#features).
+
+## Why kiq
+
+Bull and BullMQ need Redis, and pg-boss needs Postgres. With kiq you choose where jobs live, and can change it later without rewriting them. That choice decides most of the bill.
+
+- SQS has no server to pay for. You pay for each job, so quiet hours cost almost nothing.
+- SQS reports the backlog of each queue to CloudWatch for free, so you can set alarms and scale ECS services on it. With Redis or Valkey you have to build that.
+- If you already run Postgres and it has room, you can turn off the Redis that only holds jobs.
+- SQS ran 2,500 jobs a second with one worker process in our tests. Two large Valkey nodes only cost less from about 120 million jobs a month, or 1.2 billion if you send them in groups of 10.
+
+[Why kiq](docs/why.md) has the prices at other volumes and how fast each backend is.
+
+The name and the `.kiq()` call are inspired by [taskiq](https://github.com/taskiq-python/taskiq), a task queue for Python. We didn't find a good option like it in TypeScript, so we built one.
 
 ## Quick start
 

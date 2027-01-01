@@ -65,6 +65,7 @@ exclude_docs: |
 
 nav:
   - Home: index.md
+  - Why kiq: why.md
   - Getting started: getting-started.md
   - Guide:
       - Tasks and jobs: tasks.md
