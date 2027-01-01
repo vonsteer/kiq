@@ -90,17 +90,18 @@ Each has a `code`, so you can check it without the class.
 
 ## Packages
 
-| Import                        | What is in it                                      | Install                                                                    |
-| ----------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------- |
-| `@vonsteer/kiq`               | `createKiq`, `memoryBackend`, errors and types     |                                                                            |
-| `@vonsteer/kiq/postgres`      | `postgresBackend`, `migrations`                    | `pg`                                                                       |
-| `@vonsteer/kiq/redis`         | `redisBackend`                                     | `ioredis`                                                                  |
-| `@vonsteer/kiq/valkey`        | `valkeyBackend`                                    | `iovalkey`                                                                 |
-| `@vonsteer/kiq/sqs`           | `sqsBackend`                                       | `@aws-sdk/client-sqs` and `@aws-sdk/lib-dynamodb`, also without `tracking` |
-| `@vonsteer/kiq/sns`           | `snsEvents`                                        | `@aws-sdk/client-sns` and `@aws-sdk/client-sqs`                            |
-| `@vonsteer/kiq/s3`            | `s3Payloads`                                       | `@aws-sdk/client-s3`                                                       |
-| `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)   |                                                                            |
-| `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                          |                                                                            |
-| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker`, `Job`, ... of BullMQ            |                                                                            |
-| `@vonsteer/kiq/nestjs/bull`   | `BullModule`, `Processor`, ... of `@nestjs/bull`   | `@nestjs/common`, `@nestjs/core`                                           |
-| `@vonsteer/kiq/nestjs/bullmq` | `BullModule`, `Processor`, ... of `@nestjs/bullmq` | `@nestjs/common`, `@nestjs/core`                                           |
+| Import                        | What is in it                                       | Install                                                |
+| ----------------------------- | --------------------------------------------------- | ------------------------------------------------------ |
+| `@vonsteer/kiq`               | `createKiq`, `memoryBackend`, errors and types      |                                                        |
+| `@vonsteer/kiq/postgres`      | `postgresBackend`, `migrations`                     | `pg`                                                   |
+| `@vonsteer/kiq/redis`         | `redisBackend`                                      | `ioredis`                                              |
+| `@vonsteer/kiq/valkey`        | `valkeyBackend`                                     | `iovalkey`                                             |
+| `@vonsteer/kiq/sqs`           | `sqsBackend`                                        | `@aws-sdk/client-sqs`                                  |
+| `@vonsteer/kiq/dynamodb`      | `dynamoTracking`, `tableDefinition`, `ttlAttribute` | `@aws-sdk/client-dynamodb` and `@aws-sdk/lib-dynamodb` |
+| `@vonsteer/kiq/sns`           | `snsEvents`                                         | `@aws-sdk/client-sns` and `@aws-sdk/client-sqs`        |
+| `@vonsteer/kiq/s3`            | `s3Payloads`                                        | `@aws-sdk/client-s3`                                   |
+| `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)    |                                                        |
+| `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                           |                                                        |
+| `@vonsteer/kiq/bullmq`        | `Queue`, `Worker`, `Job`, ... of BullMQ             |                                                        |
+| `@vonsteer/kiq/nestjs/bull`   | `BullModule`, `Processor`, ... of `@nestjs/bull`    | `@nestjs/common`, `@nestjs/core`                       |
+| `@vonsteer/kiq/nestjs/bullmq` | `BullModule`, `Processor`, ... of `@nestjs/bullmq`  | `@nestjs/common`, `@nestjs/core`                       |

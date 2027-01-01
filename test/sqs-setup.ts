@@ -8,15 +8,17 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { CreateTopicCommand, DeleteTopicCommand, SNSClient } from '@aws-sdk/client-sns';
 import { CreateQueueCommand, GetQueueAttributesCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { type DynamoTrackingOptions, dynamoTracking, tableDefinition } from '@vonsteer/kiq/dynamodb';
 import { snsEvents } from '@vonsteer/kiq/sns';
-import { jobsQueueAttributes, type SqsBackendOptions, tableDefinition } from '@vonsteer/kiq/sqs';
+import { jobsQueueAttributes, type SqsBackendOptions } from '@vonsteer/kiq/sqs';
 import { aws, isRealAws, snsArn, sqsUrl } from './env.ts';
 
 /** How long AWS may take before a new queue answers. */
 const NEW_QUEUE_MS = isRealAws ? 1_000 : 0;
 
 export interface AwsSetup {
-  options: SqsBackendOptions & Required<Pick<SqsBackendOptions, 'tracking'>>;
+  options: SqsBackendOptions;
+  tracking: DynamoTrackingOptions;
   sqs: SQSClient;
   dynamo: DynamoDBClient;
   sns: SNSClient;
@@ -52,6 +54,7 @@ export function connectAws(name: string): AwsSetup {
   const sns = new SNSClient(aws);
   const urlOf = (queue: string): string => `${sqsUrl}/${queue}`;
   const table = `kiq-test-${name}`;
+  const tracking = { client: dynamo, table, keepCounts: true };
   const topicArn = `${snsArn}:${table}.fifo`;
   const delays = `kiq-test-delays-${name}`;
   const jobsUrl = (queue: string, level = 0): string => urlOf(`${nameOf(queue, level)}.fifo`);
@@ -60,10 +63,10 @@ export function connectAws(name: string): AwsSetup {
       client: sqs,
       jobsUrl,
       delaysUrl: urlOf(delays),
-      tracking: { client: dynamo, table, keepCounts: true },
+      tracking: dynamoTracking(tracking),
       events: snsEvents({ client: sns, sqs, topicArn, queuePrefix: 'kiq-test-events-' }),
     },
-    ...{ sqs, dynamo, sns, topicArn, table },
+    ...{ tracking, sqs, dynamo, sns, topicArn, table },
     async create() {
       await dynamo.send(new CreateTableCommand(tableDefinition(table, { keepCounts: true })));
       await sqs.send(new CreateQueueCommand({ QueueName: delays }));

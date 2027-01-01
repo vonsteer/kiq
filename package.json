@@ -82,6 +82,16 @@
         "default": "./dist/backends/sqs/index.cjs"
       }
     },
+    "./dynamodb": {
+      "import": {
+        "types": "./dist/backends/sqs/dynamodb.d.ts",
+        "default": "./dist/backends/sqs/dynamodb.js"
+      },
+      "require": {
+        "types": "./dist/backends/sqs/dynamodb.d.cts",
+        "default": "./dist/backends/sqs/dynamodb.cjs"
+      }
+    },
     "./sns": {
       "import": {
         "types": "./dist/backends/sqs/sns.d.ts",
