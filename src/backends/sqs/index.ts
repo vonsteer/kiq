@@ -3,10 +3,11 @@ import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { createBell } from '../../bell.js';
 import { KiqUnsupportedError } from '../../errors.js';
-import type { Backend, Lease } from '../../types.js';
+import type { Backend } from '../../types.js';
 import { createDelays } from './delays.js';
 import { MAX_PAYLOAD_BYTES } from './item.js';
 import { createLane, type Delivery, type Lane, type Want } from './lane.js';
+import { createLeases } from './leases.js';
 import { createLevels, receiveInOrder } from './levels.js';
 import { lightMode } from './light.js';
 import { createMail } from './mail.js';
@@ -22,7 +23,7 @@ export interface SqsBackendOptions {
   jobsUrl: (queue: string, level: number) => string;
   /** Splits a queue into levels. `[1, 10]` makes three: up to 1, up to 10, and the rest. */
   priorities?: Record<string, readonly number[]>;
-  /** One standard queue for the delayed jobs and retries of every kiq queue. */
+  /** One standard queue for the delayed jobs of every kiq queue. */
   delaysUrl: string;
   /** The FIFO dead-letter queue of a kiq queue. Gets a copy of each job that fails for good. */
   deadLettersUrl?: (queue: string) => string;
@@ -51,7 +52,6 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
   const tracked = rows && trackedMode({ mail, rows });
   const bell = createBell();
   const lanes = new Map<string, Lane>();
-  const deliveries = new WeakMap<Lease, Delivery>();
   let waiting = 0;
   let watchers = 0;
   let failure: { error: unknown } | undefined;
@@ -72,6 +72,8 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     return tracked && isTracked(queue) ? tracked : light;
   }
 
+  const { open, ...leaseMethods } = createLeases({ mail, isTracked, modeOf, onError: report });
+
   function rowsFor({ queue, option }: { queue?: string; option: string }): Rows {
     if (rows && (queue === undefined || isTracked(queue))) return rows;
     throw new KiqUnsupportedError({ option, by: 'the sqs backend without tracking' });
@@ -85,10 +87,10 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     });
   }
 
-  async function giveBack({ message, messageId, receipt, receives }: Delivery): Promise<void> {
+  async function giveBack({ message, messageId, group, receipt, receives }: Delivery): Promise<void> {
     const next = { ...message, dedupeKey: messageId };
     if (next.kind === 'light') next.job = withReceives({ job: next.job, receives: receives - 1 });
-    await mail.send(next);
+    await mail.send(next, group);
     await mail.delete(receipt);
   }
 
@@ -118,36 +120,6 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     await receiveWhile(want, () => watcher.wait({ ...want, ms: CLAIM_WAIT_MS, signal }));
     await watcher.close();
     return take(want);
-  }
-
-  async function open(delivery: Delivery): Promise<Lease[]> {
-    const lease = await modeOf(delivery.message.queue).open(delivery);
-    if (!lease) return [];
-    deliveries.set(lease, delivery);
-    return [lease];
-  }
-
-  function heldBy(lease: Lease): Delivery | undefined {
-    const delivery = deliveries.get(lease);
-    return delivery && delivery.hiddenUntil > Date.now() ? delivery : undefined;
-  }
-
-  async function settle(
-    lease: Lease,
-    change: (args: { mode: Mode; delivery: Delivery }) => Promise<boolean>,
-  ): Promise<boolean> {
-    const delivery = heldBy(lease);
-    if (!delivery) return false;
-    deliveries.delete(lease);
-    const { queue } = lease.job;
-    if (!(await change({ mode: modeOf(queue), delivery }))) return false;
-    try {
-      await mail.delete(delivery.receipt);
-      return true;
-    } catch (error) {
-      report(error);
-      return isTracked(queue);
-    }
   }
 
   async function stop(): Promise<void> {
@@ -190,31 +162,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       throw error;
     },
 
-    async extend({ lease, leaseMs }) {
-      const delivery = heldBy(lease);
-      if (!delivery) return false;
-      await mail.hide({ receipt: delivery.receipt, ms: leaseMs });
-      delivery.hiddenUntil = Date.now() + leaseMs;
-      return true;
-    },
-
-    update: async ({ lease, change }) =>
-      heldBy(lease) !== undefined && modeOf(lease.job.queue).update({ lease, change }),
-
-    complete: ({ lease, result }) => settle(lease, ({ mode }) => mode.complete({ lease, result })),
-    fail: ({ lease, error }) =>
-      settle(lease, async ({ mode }) => {
-        const { job } = lease;
-        await mail.bury({ job, error, kind: isTracked(job.queue) ? 'tracked' : 'light' });
-        return mode.fail({ lease, error });
-      }),
-    retry: ({ lease, ...retry }) =>
-      settle(lease, ({ mode, delivery: { messageId } }) =>
-        mode.requeue({ lease, dedupeKey: messageId, retry }),
-      ),
-    release: ({ lease }) =>
-      settle(lease, ({ mode, delivery: { messageId } }) => mode.requeue({ lease, dedupeKey: messageId })),
-
+    ...leaseMethods,
     remove: async (ref) => rowsFor({ ...ref, option: 'cancelling a job' }).remove(ref),
     runNow: async (ref) => modeOf(ref.queue).runNow({ ref, rows: rowsFor({ option: 'running a job now' }) }),
     get: async (ref) => rowsFor({ ...ref, option: 'reading a job' }).get(ref),

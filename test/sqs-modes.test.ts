@@ -16,10 +16,12 @@ import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
 import { createKiq, type Kiq } from '../src/kiq.js';
 import type { Backend, Lease, NewJob } from '../src/types.js';
 import { claimJobs, newJob } from './conformance.js';
-import { aws } from './env.js';
+import { aws, isRealAws } from './env.js';
 import { type AwsSetup, createSqsClient, setUpAws } from './sqs-setup.js';
 
 const LEASE_MS = 30_000;
+/** Requests to real AWS take longer than to the emulator. */
+const MAX_LATE_MS = isRealAws ? 1_000 : 250;
 let setup: AwsSetup;
 const opened: Backend[] = [];
 
@@ -101,6 +103,20 @@ function dynamoFailingOn(breaks: Breaks): DynamoDBClient {
   return client;
 }
 
+/** Sends jobs in the group that the previous version of kiq gave them. */
+function sqsWithOldGroups(): SQSClient {
+  const client = createSqsClient();
+  client.middlewareStack.add(
+    (next) => (args) => {
+      const { Entries = [] } = args.input as { Entries?: { MessageGroupId?: string }[] };
+      for (const entry of Entries) if (entry.MessageGroupId) entry.MessageGroupId = 'old-group';
+      return next(args);
+    },
+    { step: 'initialize' },
+  );
+  return client;
+}
+
 /** Holds a request back until the returned promise resolves. */
 function dynamoWaiting(waitFor: (command: string) => Promise<void> | undefined): DynamoDBClient {
   const client = new DynamoDBClient(aws);
@@ -120,16 +136,17 @@ describe('a light queue', () => {
   it('takes changes along to the next attempt and to the row of a failed job', async () => {
     const queue = await makeQueue();
     const backend = open({ tracking: { ...setup.options.tracking, except: [queue] } });
-    await backend.add(newJob({ queue, data: 'old' }));
+    await backend.add(newJob({ queue, data: { page: 1 }, opts: { attempts: 2 } }));
     const changed = { data: { page: 2 }, progress: [1, 'é'] };
     const first = await claimOne({ backend, queue });
     expect(await backend.update({ lease: first, change: { data: changed.data } })).toBe(true);
-    Object.assign(first.job, changed);
+    Object.assign(first.job.data ?? {}, changed.data);
+    first.job.progress = changed.progress;
     await backend.retry({ lease: first, error: 'boom', runAt: Date.now() });
     expect(await backend.update({ lease: first, change: { progress: 'late' } })).toBe(false);
 
     const second = await claimOne({ backend, queue });
-    expect(second.job).toMatchObject({ ...changed, attemptsMade: 2 });
+    expect(second.job).toMatchObject({ ...changed, attemptsMade: 2, stalledCount: 0, lastError: 'boom' });
     await backend.fail({ lease: second, error: 'boom' });
     expect(await backend.list({ queue, state: 'failed', limit: 1 })).toMatchObject([changed]);
   });
@@ -150,11 +167,12 @@ describe('a light queue', () => {
 
     const second = await claimOne({ backend, queue });
     expect(Date.now()).toBeGreaterThanOrEqual(runAt);
-    expect(second).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
+    expect(second).toMatchObject({ stalled: false, job: { attemptsMade: 2, stalledCount: 0 } });
+    expect(second.job).not.toHaveProperty('lastError');
     expect(await backend.release({ lease: second })).toBe(true);
 
     const third = await claimOne({ backend, queue });
-    expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, lastError: 'boom' } });
+    expect(third).toMatchObject({ stalled: false, job: { attemptsMade: 2, stalledCount: 0 } });
     expect(await backend.complete({ lease: third, result: 1 })).toBe(true);
     expect(await backend.complete({ lease: third, result: 1 })).toBe(false);
     await expect.poll(() => jobsIn(queue)).toBe(0);
@@ -306,6 +324,223 @@ describe('a light queue', () => {
     const [bad, good] = [openLight({ client: refusing }), openLight({ client })];
     await expect(bad.add(newJob({ queue }))).rejects.toThrow('SQS refused a message: Refused no');
     await expect(good.add(newJob({ queue }))).resolves.toMatchObject({ created: true });
+  });
+});
+
+describe('a retry', () => {
+  const HOUR_MS = 3_600_000;
+  const opts = { attempts: 3 };
+  const isHide: Breaks = ({ command }) => command === 'ChangeMessageVisibilityBatchCommand';
+
+  /** The attempts that a job used, and its crashes. */
+  const attemptOf = ({ stalled, job }: Lease): unknown[] => [stalled, job.attemptsMade, job.stalledCount];
+
+  async function expectNothingLeft({ backend, queue }: { backend: Backend; queue: string }): Promise<void> {
+    await expect
+      .poll(async () => [await backend.claim({ queue, max: 1, leaseMs: LEASE_MS }), await jobsIn(queue)], {
+        timeout: 10_000,
+      })
+      .toEqual([[], 0]);
+  }
+
+  describe.each([
+    ['tracked', open],
+    ['light', openLight],
+  ])('of a %s job', (_, openBackend) => {
+    it.each([400, 1_500, 2_000])('waits %i ms in SQS, with nothing sent or deleted', async (backoff) => {
+      const queue = await makeQueue();
+      const { client, count } = spyOnSqs();
+      const backend = openBackend({ client });
+      await backend.add(newJob({ queue, opts }));
+      const first = await claimOne({ backend, queue });
+      const runAt = Date.now() + backoff;
+      expect(await backend.retry({ lease: first, error: 'boom', runAt })).toBe(true);
+      expect(await backend.extend({ lease: first, leaseMs: LEASE_MS })).toBe(false);
+
+      const second = await claimOne({ backend: openBackend(), queue });
+      const lateMs = Date.now() - runAt;
+      expect(lateMs).toBeGreaterThanOrEqual(0);
+      expect(lateMs).toBeLessThan(MAX_LATE_MS);
+      expect(attemptOf(second)).toEqual([false, 2, 0]);
+      expect(count('SendMessageBatchCommand')).toBe(1);
+      expect(count('DeleteMessageBatchCommand')).toBe(0);
+    });
+
+    it('stays hidden when the worker closes', async () => {
+      const queue = await makeQueue();
+      const kiq = createKiq({ backend: openBackend() });
+      const handler = async (): Promise<void> => {
+        throw new Error('boom');
+      };
+      const worker = kiq.worker({ queues: [queue], concurrency: 1, handler });
+      const retrying = new Promise((resolve) => void worker.on('retrying', resolve));
+      await openBackend().add(newJob({ queue, opts: { ...opts, backoff: { type: 'fixed', delay: 2_000 } } }));
+      await worker.start();
+      await retrying;
+      const failedAt = Date.now();
+      await worker.close();
+      const lease = await claimOne({ backend: openBackend(), queue });
+      expect(Date.now() - failedAt).toBeGreaterThan(1_900);
+      expect(attemptOf(lease)).toEqual([false, 2, 0]);
+    });
+
+    it('is not put off by a heartbeat that is still on its way', async () => {
+      const queue = await makeQueue();
+      const client = createSqsClient();
+      let slowMs = 300;
+      client.middlewareStack.add(
+        (next, context) => async (args) => {
+          if (isHide({ command: String(context['commandName']), input: '' })) {
+            const ms = slowMs;
+            slowMs = 0;
+            await sleep(ms);
+          }
+          return next(args);
+        },
+        { step: 'initialize' },
+      );
+      const backend = openBackend({ client });
+      await backend.add(newJob({ queue, opts }));
+      const lease = await claimOne({ backend, queue });
+      const extended = backend.extend({ lease, leaseMs: LEASE_MS });
+      await sleep(50);
+      const runAt = Date.now() + 1_000;
+      await backend.retry({ lease, error: 'boom', runAt });
+      await extended;
+      await claimOne({ backend, queue });
+      expect(Date.now() - runAt).toBeLessThan(1_000);
+    });
+
+    it('is sent again when it is over 12 hours away', async () => {
+      const queue = await makeQueue();
+      const { client, count } = spyOnSqs();
+      const backend = openBackend({ client });
+      const hidden = newJob({ queue, opts });
+      const sent = newJob({ queue, opts });
+      await Promise.all([backend.add(hidden), backend.add(sent)]);
+      const leases = await claimJobs({ backend, queue, count: 2 });
+      for (const lease of leases) {
+        const hours = lease.job.id === sent.id ? 13 : 11;
+        const runAt = Date.now() + hours * HOUR_MS;
+        expect(await backend.retry({ lease, error: 'boom', runAt })).toBe(true);
+      }
+      expect(count('SendMessageBatchCommand')).toBe(2);
+      await expect.poll(() => jobsIn(queue)).toBe(1);
+    });
+
+    it.skipIf(isRealAws)(
+      'is sent again before SQS deletes the old message, and keeps its attempts',
+      async () => {
+        const queue = await makeQueue();
+        const { client, count } = spyOnSqs();
+        const backend = openBackend({ client });
+        await backend.add(newJob({ queue, opts }));
+        const { now } = Date;
+        vi.spyOn(Date, 'now').mockImplementation(() => now() + 8 * 24 * HOUR_MS);
+        const first = await claimOne({ backend, queue });
+        await backend.retry({ lease: first, error: 'boom', runAt: Date.now() });
+        expect(count('SendMessageBatchCommand')).toBe(2);
+        const second = await claimOne({ backend, queue });
+        expect(attemptOf(second)).toEqual([false, 2, 0]);
+        expect(second.job).toMatchObject({ lastError: 'boom' });
+        await backend.complete({ lease: second, result: 1 });
+        await expectNothingLeft({ backend, queue });
+      },
+    );
+  });
+
+  it.each([
+    [1_500, MAX_LATE_MS],
+    [2_600, 1_250],
+  ])('of a tracked job waits %i ms, also when it could not be hidden', async (backoff, maxLateMs) => {
+    const queue = await makeQueue();
+    const dead = open({ client: spyOnSqs(isHide).client });
+    await dead.add(newJob({ queue, opts }));
+    const first = await claimOne({ backend: dead, queue, leaseMs: 1_000 });
+    const runAt = Date.now() + backoff;
+    expect(await dead.retry({ lease: first, error: 'boom', runAt })).toBe(true);
+    await expect(dead.claim({ queue, max: 1, leaseMs: 1_000 })).rejects.toThrow('failed');
+
+    const second = await claimOne({ backend: open(), queue });
+    const lateMs = Date.now() - runAt;
+    expect(lateMs).toBeGreaterThanOrEqual(0);
+    expect(lateMs).toBeLessThan(maxLateMs);
+    expect(attemptOf(second)).toEqual([false, 2, 0]);
+  });
+
+  it('of a light job runs when the lease ends, if it could not be hidden', async () => {
+    const queue = await makeQueue();
+    const dead = openLight({ client: spyOnSqs(isHide).client });
+    await dead.add(newJob({ queue, opts }));
+    const lease = await claimOne({ backend: dead, queue, leaseMs: 1_000 });
+    expect(await dead.retry({ lease, error: 'boom', runAt: Date.now() + HOUR_MS })).toBe(true);
+    expect(attemptOf(await claimOne({ backend: openLight(), queue }))).toEqual([false, 2, 0]);
+  });
+
+  it('of a tracked job does not hold up the same job when a user runs it now or adds it again', async () => {
+    const queue = await makeQueue();
+    const backend = open();
+    const jobs = ['run', 'replace'].map((id) => newJob({ queue, id, opts: { ...opts, jobId: id } }));
+    const [toRun, toReplace] = jobs;
+    if (!toRun || !toReplace) throw new Error('no jobs');
+    await Promise.all(jobs.map((job) => backend.add(job)));
+    const runAt = Date.now() + 5_000;
+    for (const lease of await claimJobs({ backend, queue, count: 2 }))
+      await backend.retry({ lease, error: 'boom', runAt });
+
+    expect(await backend.runNow(toRun)).toBe(true);
+    expect(await backend.remove(toReplace)).toBe(true);
+    expect(await backend.add({ ...toReplace, data: 'new' })).toMatchObject({ created: true });
+    const leases = await claimJobs({ backend, queue, count: 2 });
+    expect(Date.now()).toBeLessThan(runAt - 2_000);
+    const byId = Object.fromEntries(leases.map((lease) => [lease.job.id, lease]));
+    expect(byId).toMatchObject({
+      run: { stalled: false, job: { attemptsMade: 2 } },
+      replace: { stalled: false, job: { attemptsMade: 1, data: 'new' } },
+    });
+    await Promise.all(leases.map((lease) => backend.complete({ lease, result: 1 })));
+    expect(await jobsIn(queue)).toBeGreaterThan(0);
+    await expectNothingLeft({ backend, queue });
+    expect(await backend.get(toReplace)).toMatchObject({ state: 'completed', data: 'new', result: 1 });
+  });
+
+  it('of a light job counts a crash as an attempt, and as a stall only after the last one', async () => {
+    const queue = await makeQueue();
+    await openLight().add(newJob({ queue, opts: { attempts: 2 } }));
+    const attempts: unknown[] = [];
+    for (let attempt = 1; attempt <= 3; attempt++)
+      attempts.push(attemptOf(await claimOne({ backend: openLight(), queue, leaseMs: 1_000 })));
+    expect(attempts).toEqual([
+      [false, 1, 0],
+      [false, 2, 0],
+      [true, 3, 1],
+    ]);
+  });
+
+  it.each([
+    ['of this version', createSqsClient],
+    ['of the version before native retries', sqsWithOldGroups],
+  ])('and a release keep a tracked job %s', async (_, createClient) => {
+    const queue = await makeQueue();
+    let isSlow = false;
+    const client = dynamoWaiting((command) =>
+      isSlow && command === 'UpdateItemCommand' ? sleep(500) : undefined,
+    );
+    const backend = open({ tracking: { client, table: setup.table } });
+    const job = newJob({ queue, opts });
+    await open({ client: createClient() }).add(job);
+    const first = await claimOne({ backend, queue });
+    isSlow = true;
+    const released = backend.release({ lease: first });
+    const other = open();
+    const second = await claimOne({ backend: other, queue });
+    expect(await released).toBe(true);
+    expect(attemptOf(second)).toEqual([false, 1, 0]);
+    await other.retry({ lease: second, error: 'boom', runAt: Date.now() });
+    const third = await claimOne({ backend: other, queue });
+    expect(attemptOf(third)).toEqual([false, 2, 0]);
+    await other.complete({ lease: third, result: 1 });
+    await expectNothingLeft({ backend: other, queue });
   });
 });
 
@@ -463,6 +698,26 @@ describe('a dead-letter queue', () => {
       expect(await backend.fail({ lease: again, error: 'again' })).toBe(true);
       expect(await redrive({ dead, to: queue })).toMatchObject({ error: 'again' });
       const last = await claimOne({ backend, queue });
+      expect(await backend.complete({ lease: last, result: 1 })).toBe(true);
+      await expectMessages({ queue, dead }, [0, 0]);
+    });
+
+    it('gets a retried job once, and a redriven one can be retried too', async () => {
+      const { queue, dead, deadLettersUrl } = await makeDead();
+      const backend = openBackend({ deadLettersUrl });
+      await backend.add(newJob({ queue, opts: { attempts: 2 } }));
+      const retry = async (): Promise<Lease> => {
+        const lease = await claimOne({ backend, queue });
+        expect(lease).toMatchObject({ stalled: false, job: { attemptsMade: 1, stalledCount: 0 } });
+        await backend.retry({ lease, error: 'boom', runAt: Date.now() });
+        return claimOne({ backend, queue });
+      };
+      expect(await backend.fail({ lease: await retry(), error: 'boom' })).toBe(true);
+      await expectMessages({ queue, dead }, [0, 1]);
+
+      await redrive({ dead, to: queue });
+      const last = await retry();
+      expect(last).toMatchObject({ stalled: false, job: { attemptsMade: 2, stalledCount: 0 } });
       expect(await backend.complete({ lease: last, result: 1 })).toBe(true);
       await expectMessages({ queue, dead }, [0, 0]);
     });
@@ -674,7 +929,12 @@ describe('a tracked queue', () => {
     await backend.remove(job);
     await backend.add(newJob({ queue, id: 'again', data: 'new' }));
     expect(await claimOne({ backend, queue })).toMatchObject({ job: { data: 'new' } });
-    expect(await jobsIn(queue)).toBe(1);
+    await expect
+      .poll(async () => {
+        expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
+        return jobsIn(queue);
+      })
+      .toBe(1);
   });
 
   it('sends nothing for a job id that exists', async () => {
@@ -898,12 +1158,17 @@ describe('a tracked queue', () => {
     const [slow, other] = [open(), open()];
     const job = newJob({ queue });
     await slow.add(job);
-    const lost = await claimOne({ backend: slow, queue, leaseMs: 1_000 });
-    await expect.poll(() => jobsIn(queue)).toBe(1);
-    const lease = await claimOne({ backend: other, queue });
+    await slow.add(newJob({ queue }));
+    const [lost, alsoLost] = await claimJobs({ backend: slow, queue, count: 2, leaseMs: 1_000 });
+    if (!lost || !alsoLost) throw new Error('nothing was claimed');
+    const leases = await claimJobs({ backend: other, queue, count: 2 });
+    const lease = leases.find((taken) => taken.job.id === job.id);
+    if (!lease) throw new Error('the job was not claimed');
     const now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now - 10_000);
-    expect(await slow.complete({ lease: lost, result: 1 })).toBe(false);
+    const [first, second] = lost.job.id === job.id ? [lost, alsoLost] : [alsoLost, lost];
+    expect(await slow.complete({ lease: first, result: 1 })).toBe(false);
+    expect(await slow.retry({ lease: second, error: 'boom', runAt: now })).toBe(false);
     vi.restoreAllMocks();
     expect(await other.complete({ lease, result: 2 })).toBe(true);
     expect(await other.get(job)).toMatchObject({ state: 'completed', result: 2 });
@@ -1072,7 +1337,7 @@ describe('errors and delays', () => {
     expect(await backend.claim({ queue, max: 1, leaseMs: LEASE_MS })).toEqual([]);
     await expect.poll(() => count('DeleteMessageBatchCommand')).toBe(1);
     expect(count('SendMessageBatchCommand')).toBe(1);
-    expect(await setup.messagesIn(delaysUrl)).toBe(1);
+    await expect.poll(() => setup.messagesIn(delaysUrl)).toBe(1);
   });
 
   it('moves a delayed job that comes in when nobody waits anymore', async () => {

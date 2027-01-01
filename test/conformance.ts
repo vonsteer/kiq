@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { createKiq } from '../src/kiq.js';
 import type { Backend, JobOptions, JobRef, Lease, NewJob } from '../src/types.js';
+import { isRealAws } from './env.js';
 
 export interface ConformanceSetup {
   backend: Backend;
@@ -17,7 +18,7 @@ export interface ConformanceSetup {
 
 const LONG_LEASE = 30_000;
 const SHORT_LEASE = 1_000;
-const DEADLINE = 8_000;
+const DEADLINE = isRealAws ? 30_000 : 8_000;
 const FRESH = { attemptsMade: 0, stalledCount: 0 };
 
 export function newJob(args: { queue: string; id?: string; data?: unknown; opts?: JobOptions }): NewJob {
@@ -166,7 +167,8 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
     it('2d. holds the deduplication id for ttlMs, unless the job is removed', async () => {
       if (!backend.capabilities.deduplication) return;
       const queue = await makeQueue();
-      const opts = { keepCompletedMs: 0, deduplication: { id: 'x', ttlMs: 1_500 } };
+      const ttlMs = isRealAws ? 6_000 : 1_500;
+      const opts = { keepCompletedMs: 0, deduplication: { id: 'x', ttlMs } };
       const add = (id: string) => backend.add(newJob({ queue, id, opts }));
       await add('removed');
       await backend.remove({ queue, id: 'removed' });
@@ -174,7 +176,7 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       await finishJob({ backend, queue, id: 'a', opts });
       expect(await add('b')).toEqual({ id: 'a', created: false });
       await expect.poll(() => add('b'), { timeout: DEADLINE }).toEqual({ id: 'b', created: true });
-      expect(Date.now() - startedAt).toBeGreaterThan(1_400);
+      expect(Date.now() - startedAt).toBeGreaterThan(ttlMs - 100);
       expect(await add('c')).toEqual({ id: 'b', created: false });
     });
 

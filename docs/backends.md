@@ -111,7 +111,32 @@ Track the queues where you need any of these, or where a `jobId` must stay uniqu
 
 Without tracking, progress and changed data are kept in the memory of the worker and go into the message of the next attempt. They are lost if the worker dies.
 
-SQS doesn't deliver a message twice while a worker holds it. In both modes a job whose worker dies or loses its lease is reported as stalled, and [runs again if it has attempts left](retries.md#when-a-worker-dies). Set `maxStalledCount: 0` on the worker to always fail such a job. In rare cases that also fails a job that never started: SQS can hand it over just as the process is killed.
+### How retries work
+
+When an attempt fails, kiq keeps the message in its queue and hides it until the next attempt. SQS counts how often it hands a message over, and that count is the number of attempts. A retry sends nothing and deletes nothing.
+
+SQS doesn't deliver a message twice while a worker holds it. If the worker dies or loses its lease, the message comes back, and [the job runs again if it has attempts left](retries.md#when-a-worker-dies). What kiq knows about it depends on the mode:
+
+|                                                          | With tracking                         | Without tracking                                            |
+| -------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------- |
+| A worker dies                                            | Counts as a stall                     | Uses an attempt, because it looks like a retry              |
+| `stalled` event                                          | Each time                             | Only after the last attempt                                 |
+| `maxStalledCount`                                        | Counts apart from the attempts        | Only counts stalls after the last attempt                   |
+| Error of the attempt before                              | Known                                 | Not known                                                   |
+| A new job with the `jobId` of one that waits for a retry | Refused, until you cancel the old one | Dropped for 5 minutes, then waits until the old one is done |
+
+Set `maxStalledCount: 0` on the worker to always fail a tracked job whose worker died. In rare cases that also fails a job that never started: SQS can hand it over just as the process is killed.
+
+kiq still sends a new message and deletes the old one in these cases:
+
+- The next attempt is more than 12 hours away. SQS can't hide a message for longer.
+- The next attempt starts more than 7 days after the message was sent. SQS deletes messages after 14 days, also hidden ones.
+- The queue isn't tracked, and the attempt changed the data or the progress of the job.
+- A worker gives back a job that doesn't count as an attempt: on shutdown, over a rate limit, or because it has no room for it.
+
+Jobs that wait for a retry count as in flight, so SQS shows them under `ApproximateNumberOfMessagesNotVisible`. A FIFO queue can have 120,000 messages in flight. Above that, workers get no jobs from it until some are done or due.
+
+**Update all workers of an untracked queue at the same time** when you come from a version that sent a new message for each retry. A worker of that version takes each retry for a stall. With `maxStalledCount` set, as the Bull and BullMQ layers do, it can fail a job that has attempts left.
 
 ### Priorities
 
@@ -186,7 +211,7 @@ On a queue without `tracking`, kiq can't check this. If you run a job with `runN
 
 A message that kiq can't read never becomes a job. It comes back after each lease, and the worker emits an `error` each time, until SQS deletes it. Add a redrive policy to the jobs queue, so that SQS moves it to the dead-letter queue. SQS also only allows a redrive from a queue that such a policy names.
 
-Set `maxReceiveCount` high, such as 100. SQS counts each receive, not each failure. A message is received again when its worker died, when the worker couldn't give it back, or when its row wasn't there yet. With a low number, SQS takes away jobs that still have attempts left, so stay far above the `attempts` and `maxStalledCount` you use. When kiq retries a job or gives it back, it sends a new message, and the count starts again.
+Set `maxReceiveCount` high, such as 100. SQS counts each receive, and the count adds up over all attempts of a job. A message is also received again when its worker died, when the worker couldn't give it back, or when its row wasn't there yet. With a low number, SQS takes away jobs that still have attempts left, so stay far above the `attempts` plus the `maxStalledCount` you use. The count only starts again when kiq [sends a new message](#how-retries-work).
 
 With 100 receives and the default lease of 30 seconds, an unreadable message moves after about 50 minutes.
 
@@ -392,8 +417,8 @@ await dynamo.send(
 
 #### Good to know
 
-- The queues from `jobsUrl` are FIFO queues. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
-- `delaysUrl` is one standard queue for the delayed jobs and retries of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
+- The queues from `jobsUrl` are FIFO queues. Each job is a message group of its own, so jobs run in parallel, and one that is slow or waits for a retry doesn't hold up the others.
+- `delaysUrl` is one standard queue for the delayed jobs of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
 - Don't use a redrive policy with a low `maxReceiveCount` to catch failed jobs. It takes a job away before its last attempt. Set [`deadLettersUrl`](#keep-failed-jobs-in-a-dead-letter-queue) instead.
 - SQS keeps a message for 14 days at most, so a job that no worker takes for that long is lost. Long delays are safe while a worker is running, because the message is sent again every 15 minutes.
 - Without TTL, finished jobs are hidden but never deleted from the table.
@@ -414,6 +439,7 @@ Several quiet kiq queues can share one FIFO queue: return the same URL for them.
 - With `tracking`, each process that runs workers reads one row every 5 seconds to see which queues are paused. That is about 520,000 small reads a month.
 - Jobs that are sent at the same time share a request. `addBulk` of the Bull and BullMQ layers does this, and `Promise.all` over `kiq.add` does too. If one of them can't be sent, the others still are.
 - SQS leases last whole seconds, 12 hours at most from the time a worker receives the job.
+- A retry costs one request to hide the message, or two if its wait isn't a whole number of seconds. Retries of jobs that fail at the same time share requests.
 - A job over a rate limit is sent again, which costs requests. Use rate limits on slow queues.
 - Rate limit windows follow the clock, so the first one can be shorter.
 
@@ -447,4 +473,4 @@ Grant only these actions, on only these resources:
 | DynamoDB                            | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                  | The table                         |
 | S3 payloads                         | `s3:PutObject`, `s3:GetObject`                                                      | `arn:aws:s3:::<bucket>/<prefix>*` |
 
-Workers send messages too, when they retry a job or give one back. Customer-managed KMS keys need their own permissions.
+Workers send messages too, when they give a job back or [can't hide it for a retry](#how-retries-work). Customer-managed KMS keys need their own permissions.

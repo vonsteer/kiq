@@ -69,6 +69,14 @@ function decodeFailure(value: unknown): Failure {
   return { runAt: readNumber(fields, 'runAt'), createdAt: readNumber(fields, 'createdAt') };
 }
 
+/**
+ * SQS holds back the group of a message that is hidden or runs. The version of a row already keeps a job
+ * from running twice, so only messages without a row share the group of their job.
+ */
+export function groupOf(message: Message): string {
+  return message.kind === 'tracked' ? message.version : hashOf(message);
+}
+
 /** Within the limits SQS sets for group and deduplication ids, whatever the names look like. */
 export function hashOf({ queue, id }: JobRef): string {
   return createHash('sha256')

@@ -8,7 +8,7 @@ import {
   paginateQuery,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { readObject, skipCorrupt } from '../../codec.js';
+import { readNumber, readObject, skipCorrupt } from '../../codec.js';
 import type {
   Backend,
   ChildStore,
@@ -30,8 +30,8 @@ import { type Change, unlessRejected, updateInput } from './update.js';
 
 type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
 
-/** `missing` can also mean that `add` has not written the row yet, or wrote it while we looked. */
-export type RowClaim = Lease | 'missing' | 'outdated';
+/** `missing` can also mean that `add` has not written the row yet. */
+export type RowClaim = Lease | 'missing' | 'outdated' | { dueAt: number };
 
 /** One row per job. The version of a row names the only message that may run the job. */
 export interface Rows extends Pick<Backend, RowMethod> {
@@ -41,7 +41,7 @@ export interface Rows extends Pick<Backend, RowMethod> {
   readonly redrive: Redrive;
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
-  requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
+  requeue(args: { lease: Lease; retry?: Retry | undefined }): Promise<boolean>;
   update(args: { lease: Lease; change: JobChange }): Promise<boolean>;
   complete(args: { lease: Lease; result: unknown }): Promise<boolean>;
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
@@ -125,8 +125,10 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     token: string;
   }): Promise<RowClaim> {
     const { ref, row, version, token } = args;
-    const { token: holder, version: current } = readObject(row, 'item');
-    if (typeof holder !== 'string') return current === version ? 'missing' : 'outdated';
+    const fields = readObject(row, 'item');
+    const { token: holder, version: current } = fields;
+    if (typeof holder !== 'string')
+      return current === version ? { dueAt: readNumber(fields, 'runAt') } : 'outdated';
     if (holder === token) return toLease({ ref, row, token, stalled: false });
     const taken = await apply({
       key: jobKey(ref),
@@ -171,6 +173,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       const claimed = await apply({
         key: jobKey(ref),
         expected: { version, token: undefined },
+        dueBy: Date.now(),
         set: { state: 'active', token, startedAt: Date.now() },
         add: { attemptsMade: 1 },
       });
@@ -179,11 +182,11 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
       return row === undefined || isExpired(row) ? 'missing' : takeOver({ ref, row, version, token });
     },
 
-    async requeue({ lease, version, retry }) {
+    async requeue({ lease, retry }) {
       const change =
         retry === undefined
-          ? { set: { state: 'waiting', version }, add: { attemptsMade: -1 } }
-          : { set: { state: 'delayed', version, runAt: retry.runAt, error: shorten(retry.error) } };
+          ? { set: { state: 'waiting' }, add: { attemptsMade: -1 } }
+          : { set: { state: 'delayed', runAt: retry.runAt, error: shorten(retry.error) } };
       const requeued = await apply({
         key: jobKey(lease.job),
         expected: { token: lease.token },

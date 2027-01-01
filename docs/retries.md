@@ -87,4 +87,4 @@ A worker holds a lease on each job it runs, and renews it while the job runs. If
 
 The lost run counts as an attempt. With attempts left, the job runs again. With the default of 1 attempt, it fails.
 
-To count lost runs apart from failures, set `maxStalledCount` on the worker. With `maxStalledCount: 1`, a job may lose its worker once and still has all its attempts.
+To count lost runs apart from failures, set `maxStalledCount` on the worker. With `maxStalledCount: 1`, a job may lose its worker once and still has all its attempts. On SQS this needs `tracking`: without it, [a lost run always uses an attempt](backends.md#how-retries-work).
