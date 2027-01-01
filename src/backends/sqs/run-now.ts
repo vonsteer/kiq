@@ -2,6 +2,7 @@ import { AFTER_CHILDREN } from '../../children.js';
 import { readObject, readString } from '../../codec.js';
 import type { JobRecord, JobRef } from '../../types.js';
 import { decodeItem, isExpired, jobKey } from './item.js';
+import type { Failure } from './message.js';
 import { ttlAttribute } from './table.js';
 import type { Change } from './update.js';
 
@@ -11,6 +12,17 @@ const FINISHED_ATTRIBUTES = ['finishedAt', 'error', 'expiresAtMs', ttlAttribute]
 export type RunNow = (
   args: JobRef & { version: string; afterChildren?: boolean },
 ) => Promise<{ job: JobRecord; version: string } | null>;
+
+/** Makes a redriven job due, if its row still holds the same failure. */
+export type Redrive = (args: JobRef & { version: string; failure: Failure }) => Promise<JobRecord | null>;
+
+export function createRedrive(apply: (change: Change) => Promise<unknown>): Redrive {
+  return async ({ version, failure, ...ref }) => {
+    const expected = { state: 'failed', ...failure };
+    const changed = await apply({ key: jobKey(ref), expected, ...startOver(version) });
+    return changed === undefined ? null : decodeItem(changed);
+  };
+}
 
 export function createRunNow(args: {
   read(ref: JobRef): Promise<unknown>;
@@ -33,10 +45,14 @@ export function createRunNow(args: {
 
 function release({ job, version }: { job: JobRecord; version: string }): Change {
   const { state } = job;
-  const due = { state: 'waiting', version, runAt: Date.now() };
   const change = { key: jobKey(job), expected: { state } };
-  if (state !== 'failed') return { ...change, set: due };
-  return { ...change, set: { ...due, attemptsMade: 0, stalledCount: 0 }, remove: FINISHED_ATTRIBUTES };
+  if (state === 'failed') return { ...change, ...startOver(version) };
+  return { ...change, set: { state: 'waiting', version, runAt: Date.now() } };
+}
+
+function startOver(version: string): Pick<Change, 'set' | 'remove'> {
+  const set = { state: 'waiting', version, runAt: Date.now(), attemptsMade: 0, stalledCount: 0 };
+  return { set, remove: FINISHED_ATTRIBUTES };
 }
 
 /** A parent that its children released can have lost its message, so a repeated release sends it again. */

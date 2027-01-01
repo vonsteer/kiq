@@ -6,8 +6,9 @@ import {
   type SendMessageBatchRequestEntry,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
+import type { JobRecord } from '../../types.js';
 import { createBatcher } from './batcher.js';
-import { encodeMessage, hashOf, type Message } from './message.js';
+import { encodeDeadLetter, encodeMessage, failureKey, hashOf, type Message } from './message.js';
 
 export interface Receipt {
   url: string;
@@ -17,6 +18,8 @@ export interface Receipt {
 export interface Mail {
   /** Sends a message to the queue its worker reads, or to the delays queue if it is too early. */
   send(message: Message): Promise<void>;
+  /** Sends a failed job to its dead-letter queue, if it has one. */
+  bury(failed: { job: JobRecord; error: string; kind: Message['kind'] }): Promise<void>;
   delete(receipt: Receipt): Promise<void>;
   hide(args: { receipt: Receipt; ms: number }): Promise<void>;
 }
@@ -31,8 +34,9 @@ export function createMail(args: {
   client: SQSClient;
   jobsUrl: (job: { queue: string; priority: number }) => string;
   delaysUrl: string;
+  deadLettersUrl: ((queue: string) => string) | undefined;
 }): Mail {
-  const { client, jobsUrl, delaysUrl } = args;
+  const { client, jobsUrl, delaysUrl, deadLettersUrl } = args;
 
   const senderFor = perUrl((QueueUrl) =>
     createBatcher<Omit<SendMessageBatchRequestEntry, 'Id'>>({
@@ -47,19 +51,34 @@ export function createMail(args: {
     }),
   );
 
+  function sendNow(args: {
+    url: string;
+    message: Pick<Message, 'queue' | 'id' | 'dedupeKey'>;
+    MessageBody: string;
+  }): Promise<void> {
+    const { url, message, MessageBody } = args;
+    return senderFor(url)(
+      { MessageBody, MessageGroupId: hashOf(message), MessageDeduplicationId: message.dedupeKey },
+      Buffer.byteLength(MessageBody),
+    );
+  }
+
   return {
     send(message) {
       const MessageBody = encodeMessage(message);
-      const bytes = Buffer.byteLength(MessageBody);
       const waitMs = message.runAt - Date.now();
       if (waitMs > 0) {
         const DelaySeconds = Math.min(Math.floor(waitMs / 1_000), MAX_DELAY_SECONDS);
-        return senderFor(delaysUrl)({ MessageBody, DelaySeconds }, bytes);
+        return senderFor(delaysUrl)({ MessageBody, DelaySeconds }, Buffer.byteLength(MessageBody));
       }
-      return senderFor(jobsUrl(message))(
-        { MessageBody, MessageGroupId: hashOf(message), MessageDeduplicationId: message.dedupeKey },
-        bytes,
-      );
+      return sendNow({ url: jobsUrl(message), message, MessageBody });
+    },
+
+    async bury(failed) {
+      if (!deadLettersUrl) return;
+      const { job } = failed;
+      const message = { ...job, dedupeKey: failureKey(job) };
+      await sendNow({ url: deadLettersUrl(job.queue), message, MessageBody: encodeDeadLetter(failed) });
     },
 
     delete: ({ url, handle }) => deleterFor(url)({ ReceiptHandle: handle }),

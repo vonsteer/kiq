@@ -25,7 +25,7 @@ import { addInput, decodeItem, failedItem, finishedFields, isExpired, jobKey, sh
 import type { Retry } from './mode.js';
 import { createPauseRow } from './pauses.js';
 import { takeRateLimit } from './rate-limit.js';
-import { createRunNow, type RunNow } from './run-now.js';
+import { createRedrive, createRunNow, type Redrive, type RunNow } from './run-now.js';
 import { type Change, unlessRejected, updateInput } from './update.js';
 
 type RowMethod = 'get' | 'list' | 'counts' | 'remove' | 'rateLimit' | 'setPaused' | 'pausedQueues';
@@ -38,6 +38,7 @@ export interface Rows extends Pick<Backend, RowMethod> {
   readonly dedupe: DedupeRows;
   readonly children: ChildStore;
   readonly runNow: RunNow;
+  readonly redrive: Redrive;
   add(args: { job: NewJob; version: string }): Promise<boolean>;
   claim(args: JobRef & { version: string }): Promise<RowClaim>;
   requeue(args: { lease: Lease; version: string; retry: Retry | undefined }): Promise<boolean>;
@@ -158,6 +159,7 @@ export function createRows({ client, table }: { client: DynamoDBClient; table: s
     dedupe,
     children: createChildRows({ dynamo, table, read }),
     runNow: createRunNow({ read, apply }),
+    redrive: createRedrive(apply),
 
     async add({ job, version }) {
       const command = new PutCommand(addInput({ table, job, version }));

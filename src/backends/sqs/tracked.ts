@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { sleep } from '../../timers.js';
 import type { Lease } from '../../types.js';
 import type { Delivery } from './lane.js';
-import type { Mail } from './mail.js';
-import { addressOf } from './message.js';
+import type { Mail, Receipt } from './mail.js';
+import { addressOf, type Message } from './message.js';
 import type { Mode } from './mode.js';
 import type { RowClaim, Rows } from './rows.js';
 
@@ -30,6 +30,22 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
     return claimed;
   }
 
+  async function drop(args: {
+    message: Message & { kind: 'tracked' };
+    receipt: Receipt;
+    claimed: 'missing' | 'outdated';
+  }): Promise<void> {
+    const { message, receipt, claimed } = args;
+    await mail.delete(receipt);
+    if (claimed === 'missing' && message.failure)
+      throw new Error(`failed job ${message.id} can't run again, because its row is gone`);
+  }
+
+  async function redrive({ failure, ...message }: Message & { kind: 'tracked' }): Promise<void> {
+    const job = failure && (await rows.redrive({ ...message, failure }));
+    if (job) await rows.dedupe.runsAgain(job);
+  }
+
   async function finished({ job }: Lease): Promise<boolean> {
     await rows.dedupe.finished(job);
     return true;
@@ -52,9 +68,10 @@ export function trackedMode({ mail, rows }: { mail: Mail; rows: Rows }): Mode {
     async open(delivery) {
       const { message, receipt, receives, sentAt } = delivery;
       if (message.kind !== 'tracked') throw new Error(`queue ${message.queue} is tracked here`);
+      await redrive(message);
       const claimed = await claimRow({ ...delivery, message });
       if (claimed === 'outdated' || (claimed === 'missing' && Date.now() - sentAt > FORGET_MS)) {
-        await mail.delete(receipt);
+        await drop({ message, receipt, claimed });
         return null;
       }
       if (claimed !== 'missing') return claimed;

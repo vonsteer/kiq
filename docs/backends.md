@@ -141,20 +141,70 @@ sqsBackend({
 - Each level costs one more open receive per process, see [costs](#costs-and-limits). Two or three levels are enough for most queues.
 - Before you remove a level or change its URL, let its SQS queue run empty.
 
+### Keep failed jobs in a dead-letter queue
+
+Without `tracking`, nothing is left of a job that failed for good. Set `deadLettersUrl` to keep these jobs in a dead-letter queue:
+
+```ts
+sqsBackend({
+  client: sqs,
+  jobsUrl: (queue) => `${url}/${queue}.fifo`,
+  delaysUrl: `${url}/kiq-delays`,
+  deadLettersUrl: (queue) => `${url}/${queue}-dead.fifo`,
+});
+```
+
+- kiq sends a job there after its last attempt, an `UnrecoverableError`, a failure after `ctx.discard()`, or too many stalls. Only then does it delete the job from its own queue. If the send fails, the job stays in its queue and comes back when its lease ends.
+- The message has the `queue` and the `id` of the job, the first 10,000 characters of the `error`, the time it failed in `finishedAt`, and the name and data under `job`. Limit who can read the queue.
+- With `tracking`, failed jobs are also kept in the table, as before.
+- A job that fails because of its [child](flows.md#when-a-child-fails) isn't sent. Redrive the child, and the jobs above it run after it.
+- Data in a [payload store](#s3-payloads) stays there, and the message only points to it. Keep those objects at least 14 days longer.
+- SQS deletes the messages after 14 days, so set [an alarm](#with-terraform).
+
+#### Run the jobs again
+
+Fix the cause, then start a redrive. In the AWS console, choose a custom destination.
+
+```sh
+aws sqs start-message-move-task \
+  --source-arn arn:aws:sqs:us-east-1:111122223333:emails-dead.fifo \
+  --destination-arn arn:aws:sqs:us-east-1:111122223333:emails.fifo
+```
+
+- Always name the destination. Without it, the redrive fails with `CouldNotDetermineMessageSource`, because SQS only knows where a message came from if SQS moved it there itself.
+- The right destination is the queue that `jobsUrl` returns for the `queue` in the message. A redrive moves all messages to one destination, so give each kiq queue its own dead-letter queue. Then the destination is always the same.
+- If kiq queues share a dead-letter queue, all their jobs go to the destination you name. A worker there sends each job on to its own queue, if its `jobsUrl` and its permissions cover that queue.
+- For a queue with [priorities](#priorities), name any of its levels. The jobs run with the jobs of that level.
+- A job starts over with all its attempts and no stalls. SQS also starts to count its receives at 1 again.
+- Update all workers to a version with `deadLettersUrl` first. An older one drops the redriven jobs of a tracked queue.
+
+On a queue with `tracking`, a redriven job only runs if its row still holds the same failure. kiq drops the message if you already ran the job again with `runNow()`, if a new job has its id, or if the row is gone. In the last case the worker emits an `error` about a minute later. **Rows of failed jobs are deleted after 7 days, so set `keepFailedMs` to more than 14 days.** With `keepFailedMs: 0`, or `removeOnFail: true` in the Bull and BullMQ layers, a redrive never runs the job.
+
+On a queue without `tracking`, kiq can't check this. If you run a job with `runNow()` and also redrive it, it runs twice. After a redrive, `kiq.jobs` still lists the old failure until it expires.
+
+#### Messages that kiq can't read
+
+A message that kiq can't read never becomes a job. It comes back after each lease, and the worker emits an `error` each time, until SQS deletes it. Add a redrive policy to the jobs queue, so that SQS moves it to the dead-letter queue. SQS also only allows a redrive from a queue that such a policy names.
+
+Set `maxReceiveCount` high, such as 100. SQS counts each receive, not each failure. A message is received again when its worker died, when the worker couldn't give it back, or when its row wasn't there yet. With a low number, SQS takes away jobs that still have attempts left, so stay far above the `attempts` and `maxStalledCount` you use. When kiq retries a job or gives it back, it sends a new message, and the count starts again.
+
+With 100 receives and the default lease of 30 seconds, an unreadable message moves after about 50 minutes.
+
 ### Create the queues and the table
 
 kiq never creates queues or tables, and doesn't need the permission to. Create them with Terraform, CDK or the AWS console, and pass their URLs to `sqsBackend`. They can have any name.
 
-|                       | Jobs queues                       | Delays queue  |
-| --------------------- | --------------------------------- | ------------- |
-| Type                  | FIFO, so the name ends in `.fifo` | Standard      |
-| Maximum message size  | 1 MiB                             | 1 MiB         |
-| Message retention     | 14 days                           | 14 days       |
-| Deduplication scope   | Message group                     | Doesn't apply |
-| FIFO throughput limit | Per queue                         | Doesn't apply |
-| Dead-letter queue     | None                              | None          |
-| Visibility timeout    | Any, kiq sets it on each receive  | Any           |
-| Receive wait time     | Any, kiq sets it on each receive  | Any           |
+|                       | Jobs queues                       | Delays queue  | Dead-letter queues, optional |
+| --------------------- | --------------------------------- | ------------- | ---------------------------- |
+| Type                  | FIFO, so the name ends in `.fifo` | Standard      | FIFO, as the jobs queues are |
+| Maximum message size  | 1 MiB                             | 1 MiB         | 1 MiB                        |
+| Message retention     | 14 days                           | 14 days       | 14 days                      |
+| Deduplication scope   | Message group                     | Doesn't apply | Message group                |
+| FIFO throughput limit | Per queue                         | Doesn't apply | Per queue                    |
+| Encryption            | On                                | On            | On                           |
+| Redrive policy        | None, or `maxReceiveCount` 100    | None          | None                         |
+| Visibility timeout    | Any, kiq sets it on each receive  | Any           | Any                          |
+| Receive wait time     | Any, kiq sets it on each receive  | Any           | Any                          |
 
 Set the size and the retention yourself. Terraform defaults to 256 KiB and 4 days, so big payloads would be refused and jobs could be lost early.
 
@@ -172,12 +222,47 @@ resource "aws_sqs_queue" "jobs" {
   fifo_throughput_limit     = "perQueue"
   max_message_size          = 1048576
   message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dead_letters[each.key].arn
+    maxReceiveCount     = 100
+  })
+}
+
+resource "aws_sqs_queue" "dead_letters" {
+  for_each = toset(["emails", "webhooks"])
+
+  name                      = "${each.key}-dead.fifo"
+  fifo_queue                = true
+  deduplication_scope       = "messageGroup"
+  fifo_throughput_limit     = "perQueue"
+  max_message_size          = 1048576
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_cloudwatch_metric_alarm" "dead_letters" {
+  for_each = aws_sqs_queue.dead_letters
+
+  alarm_name          = "${each.key} has failed jobs"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = each.value.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alerts_topic_arn]
 }
 
 resource "aws_sqs_queue" "delays" {
   name                      = "kiq-delays"
   max_message_size          = 1048576
   message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
 }
 
 resource "aws_dynamodb_table" "jobs" {
@@ -214,6 +299,11 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [for queue in aws_sqs_queue.dead_letters : queue.arn]
+  }
+
+  statement {
     actions = [
       "dynamodb:GetItem",
       "dynamodb:PutItem",
@@ -225,31 +315,59 @@ data "aws_iam_policy_document" "worker" {
   }
 }
 
+data "aws_iam_policy_document" "redrive" {
+  statement {
+    actions = [
+      "sqs:StartMessageMoveTask",
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+    ]
+    resources = [for queue in aws_sqs_queue.dead_letters : queue.arn]
+  }
+
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [for queue in aws_sqs_queue.jobs : queue.arn]
+  }
+}
+
 output "container_environment" {
   value = {
-    JOBS_URLS  = jsonencode({ for name, queue in aws_sqs_queue.jobs : name => queue.url })
-    DELAYS_URL = aws_sqs_queue.delays.url
-    JOBS_TABLE = aws_dynamodb_table.jobs.name
+    JOBS_URLS         = jsonencode({ for name, queue in aws_sqs_queue.jobs : name => queue.url })
+    DEAD_LETTERS_URLS = jsonencode({ for name, queue in aws_sqs_queue.dead_letters : name => queue.url })
+    DELAYS_URL        = aws_sqs_queue.delays.url
+    JOBS_TABLE        = aws_dynamodb_table.jobs.name
   }
 }
 ```
 
+`alerts_topic_arn` is the SNS topic that tells you about failed jobs. Give the `redrive` policy to the people who run failed jobs again, not to the workers.
+
 Give the output to your container as environment variables, and read them in the app:
 
 ```ts
-const { JOBS_URLS = '{}', DELAYS_URL = '', JOBS_TABLE = '' } = process.env;
-const urls = new Map<string, string>(Object.entries(JSON.parse(JOBS_URLS)));
+const { JOBS_URLS = '{}', DEAD_LETTERS_URLS = '{}', DELAYS_URL = '', JOBS_TABLE = '' } = process.env;
 
-function jobsUrl(queue: string): string {
-  const url = urls.get(queue);
-  if (!url) throw new Error(`no SQS queue for ${queue}`);
-  return url;
+function readUrls(json: string): (queue: string) => string {
+  const urls = new Map<string, string>(Object.entries(JSON.parse(json)));
+  return (queue) => {
+    const url = urls.get(queue);
+    if (!url) throw new Error(`no SQS queue for ${queue}`);
+    return url;
+  };
 }
 
-sqsBackend({ client: sqs, jobsUrl, delaysUrl: DELAYS_URL, tracking: { client: dynamo, table: JOBS_TABLE } });
+sqsBackend({
+  client: sqs,
+  jobsUrl: readUrls(JOBS_URLS),
+  deadLettersUrl: readUrls(DEAD_LETTERS_URLS),
+  delaysUrl: DELAYS_URL,
+  tracking: { client: dynamo, table: JOBS_TABLE },
+});
 ```
 
-A queue with [priorities](#priorities) needs one entry per level, such as `emails` and `emails-1`.
+A queue with [priorities](#priorities) needs one entry in `JOBS_URLS` per level, such as `emails` and `emails-1`. One dead-letter queue is enough for all its levels.
 
 #### In tests and local development
 
@@ -276,7 +394,7 @@ await dynamo.send(
 
 - The queues from `jobsUrl` are FIFO queues. Each job is a message group of its own, so jobs run in parallel and one slow job doesn't hold up the others.
 - `delaysUrl` is one standard queue for the delayed jobs and retries of every kiq queue, because FIFO queues can't delay a single message. Any worker moves a job from there to its own queue when it is due.
-- Don't add a dead-letter queue. kiq fails a job after its last attempt, and a redrive policy would take the message away before that.
+- Don't use a redrive policy with a low `maxReceiveCount` to catch failed jobs. It takes a job away before its last attempt. Set [`deadLettersUrl`](#keep-failed-jobs-in-a-dead-letter-queue) instead.
 - SQS keeps a message for 14 days at most, so a job that no worker takes for that long is lost. Long delays are safe while a worker is running, because the message is sent again every 15 minutes.
 - Without TTL, finished jobs are hidden but never deleted from the table.
 
@@ -319,11 +437,14 @@ A payload over `thresholdBytes` (200,000 if left out), or one that doesn't fit i
 
 Grant only these actions, on only these resources:
 
-| For            | Actions                                                                         | Resources                         |
-| -------------- | ------------------------------------------------------------------------------- | --------------------------------- |
-| SQS, producers | `sqs:SendMessage`                                                               | Each queue and the delays queue   |
-| SQS, workers   | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | Each queue and the delays queue   |
-| DynamoDB       | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`              | The table                         |
-| S3 payloads    | `s3:PutObject`, `s3:GetObject`                                                  | `arn:aws:s3:::<bucket>/<prefix>*` |
+| For                                 | Actions                                                                             | Resources                         |
+| ----------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------- |
+| SQS, producers                      | `sqs:SendMessage`                                                                   | Each queue and the delays queue   |
+| SQS, workers                        | `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`     | Each queue and the delays queue   |
+| SQS, workers, with `deadLettersUrl` | `sqs:SendMessage`                                                                   | Each dead-letter queue            |
+| SQS, to start a redrive             | `sqs:StartMessageMoveTask`, `ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` | Each dead-letter queue            |
+| SQS, to start a redrive             | `sqs:SendMessage`                                                                   | Each queue you redrive to         |
+| DynamoDB                            | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                  | The table                         |
+| S3 payloads                         | `s3:PutObject`, `s3:GetObject`                                                      | `arn:aws:s3:::<bucket>/<prefix>*` |
 
 Workers send messages too, when they retry a job or give one back. Customer-managed KMS keys need their own permissions.
