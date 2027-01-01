@@ -54,6 +54,10 @@ export interface NewJob<D = unknown> {
   opts: JobOptions;
   runAt: number;
   createdAt: number;
+  /** The job of a flow that waits for this one. */
+  parent?: JobRef;
+  /** The jobs of a flow that this one waits for. */
+  children?: ChildRef[];
 }
 
 /** What a backend adds to a job while it moves through the queue. */
@@ -93,11 +97,17 @@ export interface BackendCapabilities {
   deduplication?: boolean;
   /** Has `events`, which `createKiq({ events: true })` needs. */
   events?: boolean;
+  /** Has `children`, which `kiq.flow()` needs. */
+  flows?: boolean;
 }
 
 export interface JobRef {
   queue: string;
   id: string;
+}
+
+export interface ChildRef extends JobRef {
+  name: string;
 }
 
 export interface AddResult {
@@ -118,8 +128,11 @@ export interface Backend {
   fail(args: { lease: Lease; error: string }): Promise<boolean>;
   release(args: { lease: Lease }): Promise<boolean>;
   remove(ref: JobRef): Promise<boolean>;
-  /** Makes a waiting, delayed or failed job due. A failed one starts over with all its attempts. */
-  runNow(ref: JobRef): Promise<boolean>;
+  /**
+   * Makes a waiting, delayed or failed job due, unless it waits for children. A failed one starts over with all
+   * its attempts. With `afterChildren`, only a job whose children just got done.
+   */
+  runNow(ref: JobRef & { afterChildren?: boolean }): Promise<boolean>;
   get(ref: JobRef): Promise<JobRecord | null>;
   list(args: { queue: string; state: JobState; limit: number }): Promise<JobRecord[]>;
   counts(args: { queue: string }): Promise<Record<JobState, number>>;
@@ -131,7 +144,17 @@ export interface Backend {
   nextRunAt?(args: { queue: string }): Promise<number>;
   watch(args: { queue: string }): Watcher;
   readonly events?: EventBus;
+  readonly children?: ChildStore;
   close(): Promise<void>;
+}
+
+/** Keeps what the children of a job returned, for as long as the job. `child` is the `refKey` of a child. */
+export interface ChildStore {
+  /** Keeps the first result of a child that its parent waits for. */
+  record(args: { parent: JobRef; child: string; result: unknown }): Promise<void>;
+  /** Fails a parent that still waits for this child. */
+  failParent(args: { parent: JobRecord; child: string; error: string }): Promise<boolean>;
+  results(parent: JobRef): Promise<Map<string, unknown>>;
 }
 
 /** Waits for jobs on one queue. Wake-ups can get lost or come without a job, so workers also poll. */

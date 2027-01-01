@@ -6,8 +6,6 @@ export const JOB_METHODS = [
   'changePriority',
   'clearLogs',
   'extendLock',
-  'getChildrenValues',
-  'getDependencies',
   'getDependenciesCount',
   'getFailedChildrenValues',
   'getIgnoredChildrenFailures',
@@ -49,7 +47,6 @@ export const QUEUE_METHODS = [
   'getRanges',
   'getRateLimitTtl',
   'getVersion',
-  'getWaitingChildren',
   'getWaitingChildrenCount',
   'getWorkers',
   'getWorkersCount',
@@ -89,9 +86,12 @@ export const WORKER_STATICS = ['RateLimitError'] as const;
 
 export const QUEUE_EVENTS_METHODS = ['disconnect', 'getBackend', 'run', 'trace'] as const;
 
+export const FLOW_PRODUCER_METHODS = ['disconnect', 'getBackend', 'getFlow'] as const;
+
 export type JobMethod = (typeof JOB_METHODS)[number];
 export type JobStatic = (typeof JOB_STATICS)[number];
 export type QueueMethod = (typeof QUEUE_METHODS)[number];
 export type WorkerMethod = (typeof WORKER_METHODS)[number];
 export type WorkerStatic = (typeof WORKER_STATICS)[number];
 export type QueueEventsMethod = (typeof QUEUE_EVENTS_METHODS)[number];
+export type FlowProducerMethod = (typeof FLOW_PRODUCER_METHODS)[number];

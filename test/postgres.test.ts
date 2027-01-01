@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrations, postgresBackend } from '../src/backends/postgres/index.js';
+import { AFTER_CHILDREN } from '../src/children.js';
 import { createKiq } from '../src/kiq.js';
 import { claimJobs, newJob, runConformance } from './conformance.js';
 import { postgresUrl } from './env.js';
@@ -105,6 +106,17 @@ it('deletes expired jobs and closed rate limit windows while claiming', async ()
   const jobs = await pool.query(`SELECT 1 FROM ${schema}.jobs WHERE queue = $1`, [queue]);
   const windows = await pool.query(`SELECT 1 FROM ${schema}.rate_limits WHERE key = $1`, [queue]);
   expect([jobs.rowCount, windows.rowCount]).toEqual([0, 0]);
+});
+
+it('deletes the rows of children together with their parent', async () => {
+  const queue = randomUUID();
+  const children = [{ queue, id: 'child', name: 'step' }];
+  const parent = { ...newJob({ queue }), runAt: AFTER_CHILDREN, children };
+  await backend.add(parent);
+  const rows = () => pool.query(`SELECT child FROM ${schema}.children WHERE queue = $1`, [queue]);
+  expect((await rows()).rowCount).toBe(1);
+  await backend.remove(parent);
+  expect((await rows()).rowCount).toBe(0);
 });
 
 it('keeps null characters in payloads and errors', async () => {
@@ -319,6 +331,23 @@ describe('inTransaction', () => {
     expect(second.id).toBe(first.id);
     await transact('ROLLBACK', () => first.cancel());
     expect((await task.kiq()).id).toBe(first.id);
+  });
+
+  it('adds and cancels the jobs of a flow together', async () => {
+    const queue = randomUUID();
+    const step = { task: { queue, name: 'step' }, data: null };
+    const flow = { ...step, children: [step, step] };
+    const lost = await transact('ROLLBACK', () => orders.flow(flow));
+    expect(await lost.state()).toBeNull();
+    const kept = await transact('COMMIT', async () => {
+      const added = await orders.flow(flow);
+      expect(await added.children[0]?.cancel()).toBe(true);
+      return added;
+    });
+    expect(await kept.state()).toBe('failed');
+    expect(await orders.counts({ queue })).toMatchObject({ waiting: 1, delayed: 0, failed: 1 });
+    await transact('ROLLBACK', () => kept.children[1]?.cancel() ?? Promise.resolve(false));
+    expect(await kept.children[1]?.state()).toBe('waiting');
   });
 
   it('uses the pool again for work that outlives the function', async () => {

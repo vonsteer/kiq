@@ -1,10 +1,13 @@
 import type { PutCommandInput } from '@aws-sdk/lib-dynamodb';
+import { refKey } from '../../children.js';
 import { decodeJob, parseJson, readNumber, readObject } from '../../codec.js';
+import { jsonBytes } from '../../payload.js';
 import { expiryOf } from '../../retention.js';
 import type { JobOptions, JobRecord, JobRef, NewJob } from '../../types.js';
 import { ttlAttribute } from './table.js';
 import type { Key } from './update.js';
 
+export const MAX_PAYLOAD_BYTES = 350_000;
 const MAX_ERROR_LENGTH = 10_000;
 let sequence = 0;
 
@@ -22,6 +25,11 @@ function newItem({ job, version }: { job: NewJob; version: string }): Record<str
     stalledCount: 0,
     version,
     position: nextPosition(job.createdAt),
+    ...(job.children && {
+      waitsFor: new Set(job.children.map(refKey)),
+      childResults: {},
+      roomBytes: MAX_PAYLOAD_BYTES - jsonBytes([job.data, job.children, job.children]),
+    }),
   };
 }
 

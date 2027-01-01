@@ -1,5 +1,6 @@
+import { refKey } from '../children.js';
 import type { NewJob } from '../types.js';
-import { type MemoryEntry, memoryKey } from './memory-entry.js';
+import type { MemoryEntry } from './memory-entry.js';
 
 export interface MemoryDedupe {
   /** The id of the job that holds the deduplication id of `job`, if any. */
@@ -13,7 +14,7 @@ export function createMemoryDedupe(now: () => number): MemoryDedupe {
   const holders = new Map<string, { entry: MemoryEntry; endsAt: number | undefined }>();
 
   function keyOf({ queue, opts }: NewJob): string {
-    return memoryKey({ queue, id: opts.deduplication?.id ?? '' });
+    return refKey({ queue, id: opts.deduplication?.id ?? '' });
   }
 
   return {

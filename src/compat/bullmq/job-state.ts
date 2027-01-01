@@ -1,3 +1,4 @@
+import { AFTER_CHILDREN } from '../../children.js';
 import type { Kiq } from '../../kiq.js';
 import type { JobRecord, JobState as KiqJobState } from '../../types.js';
 import { unsupported } from './unsupported.js';
@@ -25,10 +26,10 @@ const byRunAt: TypeQuery['compare'] = (a, b) => a.runAt - b.runAt;
 const byFinish: TypeQuery['compare'] = (a, b) => finishedAt(a) - finishedAt(b);
 const waiting: TypeQuery = { state: 'waiting', includes: (job) => !priorityOf(job), compare: byRunAt };
 
-const QUERIES: Record<JobType, TypeQuery | null> = {
+const QUERIES: Record<JobType, TypeQuery> = {
   active: { state: 'active', compare: ({ startedAt: a = 0 }, { startedAt: b = 0 }) => a - b },
   completed: { state: 'completed', compare: byFinish },
-  delayed: { state: 'delayed', compare: byRunAt },
+  delayed: { state: 'delayed', includes: (job) => job.runAt !== AFTER_CHILDREN, compare: byRunAt },
   failed: { state: 'failed', compare: byFinish },
   prioritized: {
     state: 'waiting',
@@ -37,7 +38,11 @@ const QUERIES: Record<JobType, TypeQuery | null> = {
   },
   waiting,
   wait: waiting,
-  'waiting-children': null,
+  'waiting-children': {
+    state: 'delayed',
+    includes: (job) => job.runAt === AFTER_CHILDREN,
+    compare: byRunAt,
+  },
 };
 
 /** BullMQ keeps waiting jobs with a priority apart from the others. */
@@ -55,12 +60,12 @@ export function checkedTypes(types: readonly JobType[]): JobType[] {
 /** Lists the jobs of one type in BullMQ's order: next to run, or first to finish, comes first. */
 export async function listByType(args: { kiq: Kiq; queue: string; type: JobType }): Promise<JobRecord[]> {
   const { kiq, queue, type } = args;
-  const query = QUERIES[type];
-  if (!query) return [];
-  const jobs = await kiq.jobs({ queue, state: query.state, limit: Number.MAX_SAFE_INTEGER });
-  return jobs.filter(query.includes ?? (() => true)).sort(query.compare);
+  const { state, includes = () => true, compare } = QUERIES[type];
+  const jobs = await kiq.jobs({ queue, state, limit: Number.MAX_SAFE_INTEGER });
+  return jobs.filter(includes).sort(compare);
 }
 
+/** Jobs that wait for children count as delayed, because kiq would have to list all delayed jobs to tell. */
 export async function countByType(args: {
   kiq: Kiq;
   queue: string;
@@ -68,7 +73,7 @@ export async function countByType(args: {
 }): Promise<Record<string, number>> {
   const { kiq, queue, types } = args;
   const stored = await kiq.counts({ queue });
-  const needsSplit = stored.waiting > 0 && types.some((type) => QUERIES[type]?.includes);
+  const needsSplit = stored.waiting > 0 && types.some((type) => QUERIES[type].state === 'waiting');
   const prioritized = needsSplit ? (await listByType({ kiq, queue, type: 'prioritized' })).length : 0;
   const plain = Math.max(stored.waiting - prioritized, 0);
   const counts = { ...stored, prioritized, waiting: plain, wait: plain, 'waiting-children': 0 };

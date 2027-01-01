@@ -38,7 +38,7 @@ Features marked "No" without a link to an issue aren't planned. If you need one,
 | `job.discard`                                   | Yes              | No                  | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bull/scenarios/update-and-discard.ts)                                                                                                           | `ctx.discard()` in a task                                |
 | Change the data of a running job                | `job.update`     | `updateData`        | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bull/scenarios/update-and-discard.ts)                                                                                                           | Only from the processor of the job                       |
 | Job logs                                        | Yes              | Yes                 | No                |                                                                                                                                                                                                                    |                                                          |
-| Flows                                           | No               | Yes                 | No                |                                                                                                                                                                                                                    |                                                          |
+| Flows                                           | No               | Yes                 | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/flow.ts), [test](https://github.com/vonsteer/kiq/blob/main/test/differential/bullmq/scenarios/flow-failure.ts)                 | [`kiq.flow`](flows.md) and `FlowProducer`                |
 | Sandboxed processors                            | Yes              | Yes                 | No                |                                                                                                                                                                                                                    |                                                          |
 | Send in a database transaction                  | No               | No                  | Postgres          | [test](https://github.com/vonsteer/kiq/blob/main/test/postgres.test.ts)                                                                                                                                            |                                                          |
 | Middleware and tracing                          | No               | `telemetry`         | Yes               | [test](https://github.com/vonsteer/kiq/blob/main/test/kiq.test.ts)                                                                                                                                                 |                                                          |
@@ -70,6 +70,12 @@ These differences don't throw, so read them before you migrate.
 - `job.delay` of a job that waits for a custom backoff is the time left. BullMQ shows the whole wait.
 - A failed job that you retry holds its deduplication id again, if no other job took it. In BullMQ the id stays free.
 - `QueueEvents` doesn't replay old events, so `lastEventId` throws, and listeners get no event id. `@QueueEventsListener()` of `@nestjs/bullmq` doesn't exist, so create a `QueueEvents` yourself.
+- A parent fails when one of its children fails, and [runs if you run that child again](flows.md#when-a-child-fails) with success. BullMQ leaves the parent waiting, unless you set `failParentOnFailure`. That option and the other ones for failed children throw.
+- `getJobCounts` counts a job that waits for its children as `delayed`. `job.getState()` and `queue.getWaitingChildren()` say `waiting-children`.
+- `FlowProducer` adds the jobs of a flow one after the other. BullMQ adds all of them or none. See [what to do if the process dies](flows.md#if-the-process-dies-while-it-sends-a-flow).
+- When you remove a parent, its children stay. BullMQ removes them too.
+- The keys of `job.getChildrenValues()` always start with `bull:`, also if you set a `prefix`.
+- `BullModule.registerFlowProducer()` of `@nestjs/bullmq` doesn't exist, so create a `FlowProducer` yourself.
 
 ### On some backends
 
@@ -77,7 +83,7 @@ These differences don't throw, so read them before you migrate.
 - On SQS, rate limit windows follow the clock, so the first one can be shorter. A job over the limit goes to the back of the queue.
 - On SQS, `removeOnComplete` and `removeOnFail` ignore a count above 0. Their `age` works.
 - On SQS, `addBulk` sends its jobs at the same time. If one of them can't be sent, the others still are.
-- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs, and refuse `deduplication`. Without a table at all, a queue can't be paused either, but a worker can.
+- SQS queues [without tracking](backends.md#choose-what-to-track) can't read, count or cancel jobs, and refuse `deduplication` and jobs with children. Without a table at all, a queue can't be paused either, but a worker can.
 
 ## Options without effect
 

@@ -128,13 +128,14 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #run(lease: Lease, task: RegisteredTask): Promise<void> {
-    const { backend, payloads, middleware, log, events } = this.#runtime;
+    const { backend, payloads, flows, middleware, log, events } = this.#runtime;
     let { job } = lease;
     const outcome = await runJob({
       lease,
       task,
       backend,
       payloads,
+      flows,
       middleware,
       log,
       attempt: this.#attemptOf(lease.job),
@@ -196,6 +197,7 @@ export class Worker extends EventEmitter<WorkerEvents> {
   }
 
   async #fail(lease: Lease, error: Error, job?: JobRecord): Promise<void> {
+    await this.#runtime.flows.failed({ job: lease.job, reason: `failed: ${error.message}` });
     if (!(await this.#runtime.backend.fail({ lease, error: error.message }))) return;
     this.#runtime.events.publish('failed', lease.job, error);
     this.emit('failed', job ?? (await this.#withPayload(lease.job)), error);

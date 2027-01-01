@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { createKiq } from '../src/kiq.js';
 import type { Backend, JobOptions, JobRef, Lease, NewJob } from '../src/types.js';
 
@@ -17,6 +18,7 @@ export interface ConformanceSetup {
 const LONG_LEASE = 30_000;
 const SHORT_LEASE = 1_000;
 const DEADLINE = 8_000;
+const FRESH = { attemptsMade: 0, stalledCount: 0 };
 
 export function newJob(args: { queue: string; id?: string; data?: unknown; opts?: JobOptions }): NewJob {
   const createdAt = Date.now();
@@ -31,6 +33,13 @@ export function newJob(args: { queue: string; id?: string; data?: unknown; opts?
     runAt: createdAt + (opts.delay ?? 0),
     createdAt,
   };
+}
+
+/** A job that waits for two children, and the `refKey` of each. */
+function newParent(queue: string, opts: JobOptions = {}): { parent: NewJob; a: string; b: string } {
+  const children = ['a', 'b'].map((id) => ({ queue: `other ${queue}`, id, name: `child ${id}` }));
+  const [a = '', b = ''] = children.map(refKey);
+  return { parent: { ...newJob({ queue, opts }), runAt: AFTER_CHILDREN, children }, a, b };
 }
 
 /** Claims until it has `count` jobs, because a backend may return fewer than it holds. */
@@ -100,9 +109,8 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
       const delayed = newJob({ queue, opts: { delay: 60_000 } });
       expect(await backend.add(waiting)).toEqual({ id: waiting.id, created: true });
       await backend.add(delayed);
-      const fresh = { attemptsMade: 0, stalledCount: 0 };
-      expect(await backend.get(waiting)).toEqual({ ...waiting, ...fresh, state: 'waiting' });
-      expect(await backend.get(delayed)).toEqual({ ...delayed, ...fresh, state: 'delayed' });
+      expect(await backend.get(waiting)).toEqual({ ...waiting, ...FRESH, state: 'waiting' });
+      expect(await backend.get(delayed)).toEqual({ ...delayed, ...FRESH, state: 'delayed' });
       expect(await backend.get({ queue, id: 'missing' })).toBeNull();
     });
 
@@ -714,6 +722,127 @@ export function runConformance(args: { name: string; makeBackend: () => Promise<
         .poll(() => backend.counts({ queue }), { timeout: DEADLINE })
         .toMatchObject({ waiting: 0, active: 1, failed: 1 });
       expect(await backend.list({ queue, state: 'failed', limit: 10 })).toEqual([]);
+    });
+
+    it('18. holds a job back until all its children are recorded, or rejects it', async () => {
+      const queue = await makeQueue();
+      const { children } = backend;
+      expect(backend.capabilities.flows ?? false).toBe(children !== undefined);
+      if (!children) {
+        const flow = { task: { queue, name: 'test' }, data: null };
+        await expect(createKiq({ backend }).flow(flow)).rejects.toMatchObject({ code: 'KIQ_UNSUPPORTED' });
+        return;
+      }
+      const { parent, a, b } = newParent(queue);
+      const asked = { ...parent, afterChildren: true };
+      expect(await backend.add(parent)).toEqual({ id: parent.id, created: true });
+      expect(await backend.get(parent)).toEqual({ ...parent, ...FRESH, state: 'delayed' });
+      expect(await children.results(parent)).toEqual(new Map());
+      expect(await backend.runNow(parent)).toBe(false);
+      expect(await backend.runNow(asked)).toBe(false);
+
+      await children.record({ parent, child: a, result: { n: 1 } });
+      await children.record({ parent, child: a, result: { n: 2 } });
+      await children.record({ parent, child: 'unknown', result: 3 });
+      await children.record({ parent: { queue, id: 'missing' }, child: a, result: 4 });
+      expect(await children.results(parent)).toEqual(new Map([[a, { n: 1 }]]));
+      expect(await backend.runNow(asked)).toBe(false);
+      expect(await backend.claim({ queue, max: 1, leaseMs: LONG_LEASE })).toEqual([]);
+
+      await children.record({ parent, child: b, result: null });
+      expect(await backend.runNow(asked)).toBe(true);
+      const lease = await claimOne({ backend, queue });
+      expect(lease.job).toMatchObject({ id: parent.id, attemptsMade: 1, children: parent.children });
+      expect(lease.job.runAt).toBeLessThanOrEqual(Date.now());
+      const results = new Map([a, b].map((child) => [child, child === a ? { n: 1 } : null]));
+      expect(await children.results(parent)).toEqual(results);
+      expect(await backend.runNow(asked)).toBe(false);
+      await backend.fail({ lease, error: 'its own' });
+      expect(await backend.runNow(asked)).toBe(false);
+      expect(await backend.runNow(parent)).toBe(true);
+      expect((await claimOne({ backend, queue })).job.id).toBe(parent.id);
+      expect(await children.results(parent)).toEqual(results);
+    });
+
+    it('18b. fails a parent once, for a child it still waits for', async () => {
+      const { children } = backend;
+      if (!children) return;
+      const queue = await makeQueue();
+      const { parent, a, b } = newParent(queue);
+      await backend.add(parent);
+      const job = await backend.get(parent);
+      if (!job) throw new Error('the parent is missing');
+      const fail = (child: string, error = 'boom') => children.failParent({ parent: job, child, error });
+      await children.record({ parent, child: a, result: 1 });
+      expect(await fail(a)).toBe(false);
+      expect(await fail('unknown')).toBe(false);
+      expect(await fail(b)).toBe(true);
+      expect(await fail(b, 'again')).toBe(false);
+      expect(await backend.get(parent)).toMatchObject({
+        state: 'failed',
+        error: 'boom',
+        runAt: parent.runAt,
+      });
+      expect(await backend.counts({ queue })).toMatchObject({ failed: 1, delayed: 0 });
+      expect(await backend.runNow(parent)).toBe(false);
+
+      await children.record({ parent, child: b, result: 2 });
+      expect(await backend.runNow({ ...parent, afterChildren: true })).toBe(true);
+      expect(await fail(b)).toBe(false);
+      const lease = await claimOne({ backend, queue });
+      expect(lease.job).toMatchObject({ attemptsMade: 1, stalledCount: 0 });
+      expect(await children.results(parent)).toEqual(new Map(Object.entries({ [a]: 1, [b]: 2 })));
+      expect(await backend.complete({ lease, result: 3 })).toBe(true);
+    });
+
+    it('18c. forgets the results together with the job', async () => {
+      const { children } = backend;
+      if (!children) return;
+      const queue = await makeQueue();
+      const { parent, a, b } = newParent(queue, { keepFailedMs: 200, keepCompletedMs: 0 });
+      const record = (child: string) => children.record({ parent, child, result: child });
+      const isNew = async () => {
+        expect(await backend.add(parent)).toEqual({ id: parent.id, created: true });
+        expect(await children.results(parent)).toEqual(new Map());
+        expect(await backend.runNow({ ...parent, afterChildren: true })).toBe(false);
+      };
+      await isNew();
+      await record(a);
+      const job = await backend.get(parent);
+      if (!job) throw new Error('the parent is missing');
+      expect(await children.failParent({ parent: job, child: b, error: 'x' })).toBe(true);
+      await waitUntilMissing(backend, parent);
+
+      await isNew();
+      await record(a);
+      expect(await backend.remove(parent)).toBe(true);
+      expect(await children.results(parent)).toEqual(new Map());
+
+      await isNew();
+      for (const child of [a, b]) await record(child);
+      await backend.runNow({ ...parent, afterChildren: true });
+      await backend.complete({ lease: await claimOne({ backend, queue }), result: null });
+      expect(await backend.get(parent)).toBeNull();
+      await isNew();
+    });
+
+    it('18d. runs a parent once when all its children finish at the same time', async () => {
+      const { children } = backend;
+      if (!children) return;
+      const queue = await makeQueue();
+      const names = Array.from({ length: 20 }, (_, index) => ({ queue, id: `${index}`, name: 'child' }));
+      const parent = { ...newJob({ queue }), runAt: AFTER_CHILDREN, children: names };
+      await backend.add(parent);
+      await Promise.all(
+        names.map(async (child, index) => {
+          const from = (index % 2 === 0 && setup.otherProcess) || backend;
+          await from.children?.record({ parent, child: refKey(child), result: index });
+          await from.runNow({ ...parent, afterChildren: true });
+        }),
+      );
+      await claimOne({ backend, queue });
+      expect((await children.results(parent)).size).toBe(names.length);
+      expect(await backend.claim({ queue, max: 10, leaseMs: LONG_LEASE })).toEqual([]);
     });
   });
 }

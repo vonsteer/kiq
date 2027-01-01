@@ -5,6 +5,7 @@ import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { type SqsBackendOptions, sqsBackend, ttlAttribute } from '../src/backends/sqs/index.js';
+import { AFTER_CHILDREN, refKey } from '../src/children.js';
 import { Queue as BullQueue } from '../src/compat/bull/index.js';
 import { Queue as BullMqQueue } from '../src/compat/bullmq/index.js';
 import { createKiq, type Kiq } from '../src/kiq.js';
@@ -300,6 +301,63 @@ describe('a light queue', () => {
     const [bad, good] = [openLight({ client: refusing }), openLight({ client })];
     await expect(bad.add(newJob({ queue }))).rejects.toThrow('SQS refused a message: Refused no');
     await expect(good.add(newJob({ queue }))).resolves.toMatchObject({ created: true });
+  });
+});
+
+describe('a flow on SQS', () => {
+  async function newParent({ data = null }: { data?: unknown } = {}) {
+    const queue = await makeQueue();
+    const children = ['a', 'b'].map((id) => ({ queue, id, name: 'child' }));
+    const parent = { ...newJob({ queue, data }), runAt: AFTER_CHILDREN, children };
+    const record = (backend: Backend, id: string, result: unknown) =>
+      backend.children?.record({ parent, child: refKey({ queue, id }), result });
+    return { parent, record, asked: { ...parent, afterChildren: true } };
+  }
+
+  it('needs tracking for a job with children, and not for the children', async () => {
+    const [steps, light] = [await makeQueue(), await makeQueue()];
+    const kiq = createKiq({ backend: open({ tracking: { ...setup.options.tracking, except: [light] } }) });
+    const step = kiq.task('step', { queue: light }, async () => 'done');
+    const all = kiq.task('all', { queue: steps }, async (_: null, ctx) =>
+      (await ctx.childResults()).map(({ result }) => result),
+    );
+    const children = [{ task: step, data: undefined }];
+    const wrong = kiq.flow({ task: { queue: light, name: 'step' }, data: null, children });
+    await expect(wrong).rejects.toThrow('a job with children is not supported by the sqs backend');
+    const worker = kiq.worker({ queues: [steps, light], concurrency: 2 });
+    await worker.start();
+    const handle = await kiq.flow({ task: all, data: null, children });
+    expect(await handle.result({ timeout: 10_000 })).toEqual(['done']);
+    await worker.close();
+    const [child] = handle.children;
+    await expect(child?.cancel()).rejects.toThrow('cancelling a job');
+  });
+
+  it('refuses a result that would not fit in the row of the parent', async () => {
+    const backend = open();
+    const { parent, record, asked } = await newParent({ data: 'x'.repeat(200_000) });
+    await backend.add(parent);
+    await record(backend, 'a', 'x'.repeat(100_000));
+    const tooBig = record(backend, 'b', 'x'.repeat(100_000));
+    await expect(tooBig).rejects.toThrow(`the child results of job ${parent.id} are over 350000 bytes`);
+    expect(await backend.runNow(asked)).toBe(false);
+    await record(backend, 'b', 'small');
+    expect(await backend.runNow(asked)).toBe(true);
+  });
+
+  it('sends the message of a released parent again after a crash', async () => {
+    const { parent, record, asked } = await newParent();
+    const crashing = open({ client: spyOnSqs(({ command }) => command.startsWith('Send')).client });
+    await crashing.add(parent);
+    for (const id of ['a', 'b']) await record(crashing, id, id);
+    await expect(crashing.runNow(asked)).rejects.toThrow('failed');
+    const backend = open();
+    await backend.runNow(asked);
+    await backend.runNow(asked);
+    const lease = await claimOne({ backend, queue: parent.queue });
+    expect(lease.job).toMatchObject({ id: parent.id, attemptsMade: 1 });
+    expect(await backend.complete({ lease, result: null })).toBe(true);
+    await expect.poll(() => jobsIn(parent.queue)).toBe(0);
   });
 });
 

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { memoryBackend } from '../src/backends/memory.js';
-import { type MemoryEntry, memoryKey } from '../src/backends/memory-entry.js';
+import type { MemoryEntry } from '../src/backends/memory-entry.js';
+import { refKey } from '../src/children.js';
 import { newJob, runConformance } from './conformance.js';
 
 runConformance({
@@ -10,7 +11,7 @@ runConformance({
     return {
       backend: memoryBackend({ entries }),
       corrupt: async (ref) => {
-        const entry = entries.get(memoryKey(ref));
+        const entry = entries.get(refKey(ref));
         if (entry) Object.assign(entry.job, { opts: 'nope' });
       },
     };

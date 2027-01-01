@@ -6,6 +6,14 @@ local function jobKey(id)
   return base .. 'job:' .. id
 end
 
+local function childrenKey(id)
+  return base .. 'children:' .. id
+end
+
+local function deleteJob(id)
+  redis.call('DEL', jobKey(id), childrenKey(id))
+end
+
 local function pad(number)
   return string.format('%016.0f', number)
 end

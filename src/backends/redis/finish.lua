@@ -1,6 +1,13 @@
-local id, token, state, finishedAt, expiresAt, keepCount, field, value = unpack(ARGV)
+local id, token, state, finishedAt, expiresAt, keepCount, field, value, child = unpack(ARGV)
 local key = jobKey(id)
-local member = heldMember(id, token)
+local from = child and 'delayed' or 'active'
+
+local function waitingMember()
+  local job = redis.call('HMGET', key, 'state', 'member')
+  return job[1] == 'delayed' and redis.call('HGET', childrenKey(id), child) == '' and job[2]
+end
+
+local member = child and waitingMember() or not child and heldMember(id, token)
 if not member then
   return 0
 end
@@ -13,9 +20,8 @@ local function keepNewest(count)
     return
   end
   for _, old in ipairs(redis.call('ZRANGE', finished, 0, surplus - 1)) do
-    local oldKey = jobKey(idOf(old))
-    if redis.call('HGET', oldKey, 'member') == old then
-      redis.call('DEL', oldKey)
+    if redis.call('HGET', jobKey(idOf(old)), 'member') == old then
+      deleteJob(idOf(old))
     end
     leave(state, old)
   end
@@ -23,16 +29,18 @@ end
 
 local keepMs = tonumber(expiresAt) - tonumber(finishedAt)
 if keepMs <= 0 then
-  leave('active', member)
-  redis.call('DEL', key)
+  leave(from, member)
+  deleteJob(id)
   return 1
 end
 
-move(member, 'active', state, expiresAt)
+move(member, from, state, expiresAt)
 redis.call('ZADD', base .. 'finished:' .. state, finishedAt, member)
 redis.call('HDEL', key, 'token')
 redis.call('HSET', key, 'finishedAt', finishedAt, 'expiresAt', expiresAt, field, value)
-redis.call('PEXPIRE', key, string.format('%.0f', keepMs + CLOCK_SKEW_MS))
+for _, expiring in ipairs({ key, childrenKey(id) }) do
+  redis.call('PEXPIRE', expiring, string.format('%.0f', keepMs + CLOCK_SKEW_MS))
+end
 if keepCount ~= '' and pruneExpired(state, finishedAt) < BATCH then
   keepNewest(tonumber(keepCount))
 end

@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { createBell } from '../../bell.js';
+import { AFTER_CHILDREN } from '../../children.js';
 import { decodeJob, readNumber, readObject, readString, skipCorrupt } from '../../codec.js';
-import { expiryOf, keepCountOf } from '../../retention.js';
-import type { AddResult, Backend, JobOptions, JobRecord, JobRef, Lease, NewJob } from '../../types.js';
+import type { AddResult, Backend, JobRecord, Lease, NewJob } from '../../types.js';
 import addSql from './add.sql';
+import { postgresChildren } from './children.js';
 import claimSql from './claim.sql';
 import countsSql from './counts.sql';
 import { postgresDedupe, type Statement } from './dedupe.js';
 import { postgresEvents } from './events.js';
 import extendSql from './extend.sql';
-import finishSql from './finish.sql';
+import { type Ending, postgresFinish } from './finish.js';
 import getSql from './get.sql';
 import listSql from './list.sql';
 import { createListen } from './listener.js';
@@ -45,17 +46,6 @@ export interface PostgresBackend extends Backend {
   inTransaction<T>(client: Queryable, fn: () => Promise<T>): Promise<T>;
 }
 
-interface HeldJob {
-  job: JobRef & { opts: JobOptions };
-  token: string;
-}
-
-interface Finish {
-  state: 'completed' | 'failed';
-  result?: unknown;
-  error?: string;
-}
-
 /** Keeps jobs in Postgres. Run `migrations()` first. */
 export function postgresBackend(options: PostgresBackendOptions): PostgresBackend {
   const { pool, schema = DEFAULT_SCHEMA } = options;
@@ -80,7 +70,6 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
     claim: statement(claimSql),
     counts: statement(countsSql),
     extend: statement(extendSql),
-    finish: statement(finishSql),
     get: statement(getSql, inTransaction),
     list: statement(listSql),
     nextRunAt: statement(nextRunAtSql),
@@ -95,36 +84,26 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
     update: statement(updateSql),
   };
   const dedupe = postgresDedupe({ statement, inTransaction });
+  const finish = postgresFinish({ statement, inTransaction });
+  const { addParent, ...children } = postgresChildren({ statement, inTransaction, finish });
 
   async function store(job: NewJob): Promise<AddResult> {
-    const { queue, id, name, data, meta, opts, runAt, createdAt } = job;
+    const { queue, id, name, data, meta, opts, runAt, createdAt, parent } = job;
     const now = Date.now();
     const state = runAt > now ? 'delayed' : 'waiting';
     const json = [data, meta, opts].map((value) => JSON.stringify(value));
-    const values = [queue, id, name, ...json, opts.priority ?? 0, state, runAt, createdAt, now];
+    const values = [queue, id, name, ...json, opts.priority ?? 0, state, runAt, createdAt];
+    if (job.children) {
+      return { id, created: await addParent({ ref: job, parent, children: job.children, values }) };
+    }
+    values.push(now);
     if (opts.deduplication) return dedupe.add({ deduplication: opts.deduplication, values });
-    return { id, created: (await run.add(values)).changed };
+    return { id, created: (await run.add([...values, JSON.stringify(parent)])).changed };
   }
 
-  async function finish({ job, token }: HeldJob, { state, result, error }: Finish): Promise<boolean> {
-    const finishedAt = Date.now();
-    const expiresAt = expiryOf({ opts: job.opts, state, finishedAt });
-    const { changed } = await run.finish([
-      job.queue,
-      job.id,
-      token,
-      state,
-      finishedAt,
-      expiresAt,
-      JSON.stringify(result),
-      JSON.stringify(error),
-      keepCountOf({ opts: job.opts, state }) || null,
-    ]);
-    return changed;
-  }
-
-  async function finishLease(lease: Lease, ending: Finish): Promise<boolean> {
-    const finished = await finish(lease, ending);
+  async function finishLease(args: { lease: Lease } & Ending): Promise<boolean> {
+    const { lease, ...ending } = args;
+    const finished = await finish({ ...lease, ...ending });
     if (finished) await dedupe.finished(lease.job);
     return finished;
   }
@@ -135,7 +114,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return [{ job: decodeRow(fields), token, stalled: fields['stalled'] === true }];
     } catch (error) {
       const job = { queue: readString(fields, 'queue'), id: readString(fields, 'id'), opts: {} };
-      await finish({ job, token }, { state: 'failed', error: String(error) });
+      await finish({ job, token, state: 'failed', error: String(error) });
       return [];
     }
   }
@@ -149,6 +128,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       keepCounts: true,
       deduplication: true,
       events: canListen,
+      flows: true,
     },
 
     async add(job) {
@@ -177,7 +157,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    complete: ({ lease, result }) => finishLease(lease, { state: 'completed', result }),
+    complete: ({ lease, result }) => finishLease({ lease, state: 'completed', result }),
 
     async retry({ lease: { job, token }, error, runAt }) {
       const { changed } = await run.retry([job.queue, job.id, token, runAt, JSON.stringify(error)]);
@@ -185,7 +165,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    fail: ({ lease, error }) => finishLease(lease, { state: 'failed', error }),
+    fail: ({ lease, error }) => finishLease({ lease, state: 'failed', error }),
 
     async release({ lease: { job, token } }) {
       const { changed } = await run.release([job.queue, job.id, token]);
@@ -199,8 +179,9 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
       return changed;
     },
 
-    async runNow(ref) {
-      const { rows, changed } = await run.runNow([ref.queue, ref.id, Date.now()]);
+    async runNow({ afterChildren = false, ...ref }) {
+      const values = [ref.queue, ref.id, Date.now(), AFTER_CHILDREN, afterChildren];
+      const { rows, changed } = await run.runNow(values);
       if (!changed) return false;
       await dedupe.runsAgain(ref, rows[0]);
       await wakeUp.ring(ref);
@@ -253,6 +234,7 @@ export function postgresBackend(options: PostgresBackendOptions): PostgresBacken
 
     watch: wakeUp.watch,
     ...(canListen && { events: postgresEvents({ pool, schema, listen }) }),
+    children,
     inTransaction: transactions.run,
 
     async close() {},

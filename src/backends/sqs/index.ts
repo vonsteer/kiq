@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { createBell } from '../../bell.js';
 import { KiqUnsupportedError } from '../../errors.js';
 import type { Backend, Lease } from '../../types.js';
 import { createDelays } from './delays.js';
+import { MAX_PAYLOAD_BYTES } from './item.js';
 import { createLane, type Delivery, type Lane, type Want } from './lane.js';
 import { createLevels, receiveInOrder } from './levels.js';
 import { lightMode } from './light.js';
@@ -35,7 +37,6 @@ export const jobsQueueAttributes: Record<string, string> = {
   MaximumMessageSize: '1048576',
 };
 
-const MAX_PAYLOAD_BYTES = 350_000;
 const CLAIM_WAIT_MS = 100;
 
 /** Sends jobs through SQS, and keeps their state in DynamoDB for the queues that are tracked. */
@@ -158,6 +159,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       maxDelayMs: Number.POSITIVE_INFINITY,
       maxPayloadBytes: MAX_PAYLOAD_BYTES,
       deduplication: tracking !== undefined,
+      flows: tracking !== undefined,
       batchesAdds: true,
     },
 
@@ -167,7 +169,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
         throw new KiqUnsupportedError({ option: 'priority', by });
       }
       if (job.opts.deduplication) rowsFor({ ...job, option: 'deduplication' });
-      return modeOf(job.queue).add(job);
+      if (!job.children) return modeOf(job.queue).add(job);
+      const parents = rowsFor({ ...job, option: 'a job with children' });
+      return { id: job.id, created: await parents.add({ job, version: randomUUID() }) };
     },
 
     async claim({ leaseMs, ...want }) {
@@ -231,6 +235,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       };
     },
 
+    ...(rows && { children: rows.children }),
     close: stop,
   };
 }

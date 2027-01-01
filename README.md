@@ -111,6 +111,7 @@ await pool.end();
 | [Dashboard](docs/dashboard.md)                                      | `app.use('/queues', createDashboard({ kiq, queues, authorize }))` |
 | [Graceful shutdown](docs/workers.md#shut-down)                      | `await worker.close()`                                            |
 | [Events from every process](docs/events.md)                         | `kiq.events({ queue: 'api' }).on('completed', listener)`          |
+| [Jobs that wait for other jobs](docs/flows.md)                      | `kiq.flow({ task, data, children: [{ task: step, data }] })`      |
 | [Payloads over the limit, in S3](docs/big-payloads.md)              | `s3Payloads({ client, bucket })`                                  |
 | [OpenTelemetry tracing](docs/tracing.md)                            | `createKiq({ backend, middleware: [tracing] })`                   |
 | [Tests without a database](docs/testing.md)                         | `memoryBackend()`                                                 |
@@ -154,9 +155,6 @@ CI runs the same scenarios on Bull, BullMQ and kiq. A feature that kiq doesn't h
 | Payload types                      | Inferred from the handler    | Written by hand | Written by hand        |
 | New jobs reach an idle worker      | At once                      | At once         | By polling or `NOTIFY` |
 | Send inside a database transaction | On Postgres                  | No              | Yes                    |
-| Flows, dashboard                   | No                           | Yes             | Yes                    |
-
-If you need flows or a dashboard, use BullMQ on Redis or pg-boss on Postgres.
 
 ## More
 

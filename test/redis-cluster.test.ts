@@ -13,7 +13,12 @@ describe.skipIf(!address)('redis cluster (set KIQ_REDIS_CLUSTER=127.0.0.1:7100 t
   const backend = redisBackend({ client, prefix });
 
   afterAll(async () => {
-    if (address) await client.quit();
+    if (!address) return;
+    for (const node of client.nodes('master')) {
+      const keys = await node.keys(`${prefix}:*`);
+      await Promise.all(keys.map((key) => node.unlink(key)));
+    }
+    await client.quit();
   });
 
   runConformance({

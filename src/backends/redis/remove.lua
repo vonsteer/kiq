@@ -6,5 +6,5 @@ if state ~= 'waiting' and state ~= 'delayed' then
 end
 releaseDedupe({ id = ARGV[1], beforeItEnds = true })
 leave(state, member)
-redis.call('DEL', key)
+deleteJob(ARGV[1])
 return 1

@@ -1,5 +1,5 @@
 import { decodeJob } from '../codec.js';
-import type { JobProgress, JobRecord, JobRef, JobStatus, NewJob } from '../types.js';
+import type { JobProgress, JobRecord, JobStatus, NewJob } from '../types.js';
 
 export interface MemoryEntry {
   job: NewJob & JobProgress;
@@ -8,15 +8,24 @@ export interface MemoryEntry {
   token?: string;
   leaseUntil: number;
   expiresAt: number;
-}
-
-/** The Map key of a job in `entries`. */
-export function memoryKey({ queue, id }: JobRef): string {
-  return JSON.stringify([queue, id]);
+  waitsFor: Set<string>;
+  childResults: Map<string, unknown>;
 }
 
 export function isPending(entry: MemoryEntry): boolean {
   return entry.status.state === 'waiting' || entry.status.state === 'delayed';
+}
+
+/** A failed job starts over with all its attempts. */
+export function makeDue(entry: MemoryEntry, now: number): void {
+  if (entry.status.state === 'failed') {
+    Object.assign(entry.job, { attemptsMade: 0, stalledCount: 0 });
+    entry.status = { state: 'waiting' };
+  } else {
+    entry.status = { ...entry.status, state: 'waiting' };
+  }
+  entry.job.runAt = now;
+  entry.expiresAt = Number.POSITIVE_INFINITY;
 }
 
 export function byAge(a: MemoryEntry, b: MemoryEntry): number {

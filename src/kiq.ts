@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { type AddedJob, addFlow, type FlowHandle, type FlowJob, type SendArgs } from './add-flow.js';
 import { assertSupported } from './check-options.js';
+import { AFTER_CHILDREN } from './children.js';
 import { createEvents, type Events, type QueueEvents } from './events.js';
+import { type ChildResult, createFlows, type Flows } from './flows.js';
 import { createHandle, type JobHandle } from './handle.js';
 import { type Middleware, sendThrough } from './middleware.js';
 import { createPauses, type Pauses } from './pauses.js';
@@ -50,6 +53,10 @@ export interface Kiq {
     /** Travels with the job to middleware and `ctx.job.meta`. */
     meta?: Record<string, string>;
   }): Promise<JobHandle<unknown>>;
+  /** Sends a job with children, which can have children too. It runs once all of them completed. */
+  flow<D, R>(flow: FlowJob<D, R>): Promise<FlowHandle<R>>;
+  /** What the children of a job returned, for those that completed. */
+  childResults(ref: JobRef): Promise<ChildResult[]>;
   handle(ref: JobRef): JobHandle<unknown>;
   get(ref: JobRef): Promise<JobRecord | null>;
   /** Lists jobs in one state, oldest first. */
@@ -85,27 +92,30 @@ export interface KiqRuntime {
   scheduler: Scheduler;
   pauses: Pauses;
   events: Events;
+  flows: Flows;
 }
 
 /** Creates a queue client on top of a backend. */
 export function createKiq(options: KiqOptions): Kiq {
   const runtime = createRuntime(options);
-  const { backend, payloads, tasks, scheduler, rateLimits, pauses, events } = runtime;
+  const { backend, payloads, tasks, scheduler, rateLimits, pauses, events, flows } = runtime;
 
-  async function send(args: {
-    queue: string;
-    name: string;
-    data: unknown;
-    opts: JobOptions;
-    meta?: Record<string, string>;
-  }): Promise<JobRef> {
+  async function send(args: SendArgs): Promise<{ ref: JobRef; created: boolean }> {
     assertSupported(backend, args.opts);
     const job = newJob(args);
-    const { id } = await sendThrough(runtime.middleware, job, async () => {
+    const { id, created } = await sendThrough(runtime.middleware, job, async () => {
       const data = await payloads.offload({ ref: job, value: job.data });
       return backend.add({ ...job, data });
     });
-    return { queue: job.queue, id };
+    return { ref: { queue: job.queue, id }, created };
+  }
+
+  function handleOf<R>(ref: JobRef): JobHandle<R> {
+    return createHandle<R>({ backend, payloads, flows, ref });
+  }
+
+  function flowHandleOf<R>({ ref, children }: AddedJob): FlowHandle<R> {
+    return { ...handleOf<R>(ref), children: children.map((child) => flowHandleOf(child)) };
   }
 
   function createTask<D, R>(name: string, taskOptions: TaskOptions, handler: Handler<D, R>): Task<D, R> {
@@ -116,8 +126,8 @@ export function createKiq(options: KiqOptions): Kiq {
       queue,
       options: defaults,
       async kiq(data, opts = {}) {
-        const ref = await send({ queue, name, data, opts: mergeOptions(defaults, opts) });
-        return createHandle<R>({ backend, payloads, ref });
+        const { ref } = await send({ queue, name, data, opts: mergeOptions(defaults, opts) });
+        return handleOf<R>(ref);
       },
     };
   }
@@ -139,10 +149,12 @@ export function createKiq(options: KiqOptions): Kiq {
     capabilities: backend.capabilities,
     task,
     async add({ opts = {}, ...job }) {
-      const ref = await send({ ...job, opts: mergeOptions(opts) });
-      return createHandle({ backend, payloads, ref });
+      const { ref } = await send({ ...job, opts: mergeOptions(opts) });
+      return handleOf(ref);
     },
-    handle: (ref) => createHandle({ backend, payloads, ref }),
+    flow: async (flow) => flowHandleOf(await addFlow({ backend, flows, send, flow })),
+    childResults: async (ref) => flows.results(await backend.get(ref)),
+    handle: handleOf,
     async get(ref) {
       const job = await backend.get(ref);
       return job && payloads.loadRecord(job);
@@ -167,16 +179,19 @@ export function createKiq(options: KiqOptions): Kiq {
 
 function createRuntime(options: KiqOptions): KiqRuntime {
   const { backend, payloadStore, logger = console } = options;
+  const payloads = createPayloads({ backend, ...(payloadStore ? { store: payloadStore } : {}) });
+  const events = createEvents({ backend, isOn: options.events === true, log: logger });
   return {
     backend,
-    payloads: createPayloads({ backend, ...(payloadStore ? { store: payloadStore } : {}) }),
+    payloads,
     middleware: options.middleware ?? [],
     log: logger,
     idleWait: options.idleWait ?? { minMs: 1_000, maxMs: 5_000 },
     tasks: createRegistry(),
     rateLimits: new Map(),
     pauses: createPauses({ backend, onError: (error) => logger.error('kiq pause error', error) }),
-    events: createEvents({ backend, isOn: options.events === true, log: logger }),
+    events,
+    flows: createFlows({ backend, payloads, events }),
     scheduler: createScheduler({
       maxDelayMs: backend.capabilities.maxDelayMs,
       onError: (error) => logger.error('kiq scheduler error', error),
@@ -184,19 +199,9 @@ function createRuntime(options: KiqOptions): KiqRuntime {
   };
 }
 
-function newJob(args: {
-  queue: string;
-  name: string;
-  data: unknown;
-  opts: JobOptions;
-  meta?: Record<string, string>;
-}): NewJob {
+function newJob({ children = [], ...args }: SendArgs): NewJob {
   const createdAt = Date.now();
-  return {
-    meta: {},
-    ...args,
-    id: args.opts.jobId ?? randomUUID(),
-    createdAt,
-    runAt: createdAt + Math.max(args.opts.delay ?? 0, 0),
-  };
+  const job = { meta: {}, id: args.opts.jobId ?? randomUUID(), ...args, createdAt };
+  if (children.length > 0) return { ...job, children, runAt: AFTER_CHILDREN };
+  return { ...job, runAt: createdAt + Math.max(args.opts.delay ?? 0, 0) };
 }

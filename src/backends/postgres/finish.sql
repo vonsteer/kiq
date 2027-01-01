@@ -7,7 +7,13 @@ WITH finished AS (
     error = COALESCE($8, error),
     token = NULL,
     lease_until = NULL
-  WHERE queue = $1 AND id = $2 AND token = $3
+  WHERE queue = $1 AND id = $2 AND CASE
+    WHEN $10::text IS NULL THEN token = $3
+    ELSE state = 'delayed' AND run_at = $11 AND EXISTS (
+      SELECT FROM kiq.children
+      WHERE children.queue = $1 AND parent_id = $2 AND child = $10 AND children.result IS NULL
+    )
+  END
   RETURNING id
 ),
 first_surplus AS (

@@ -7,7 +7,7 @@ import { type BackendOpener, openRedis, removeKeys, startProcess } from '../back
 
 export type Library = Pick<
   typeof import('bullmq'),
-  'Queue' | 'QueueEvents' | 'Worker' | 'UnrecoverableError'
+  'FlowProducer' | 'Queue' | 'QueueEvents' | 'Worker' | 'UnrecoverableError'
 >;
 
 /** The options that connect one queue or worker, and a way to cut it off as if its process died. */

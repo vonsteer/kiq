@@ -1,3 +1,4 @@
+import addChildrenSql from './add-children.sql';
 import addPausedQueuesSql from './add-paused-queues.sql';
 import addProgressSql from './add-progress.sql';
 import createDeduplicationsSql from './create-deduplications.sql';
@@ -15,6 +16,7 @@ export function migrations(schema: string = DEFAULT_SCHEMA): string[] {
     addPausedQueuesSql,
     indexFinishedJobsSql,
     createDeduplicationsSql,
+    addChildrenSql,
   ].map(schemaWriter(schema));
 }
 
