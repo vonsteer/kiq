@@ -24,6 +24,7 @@
       "@vonsteer/kiq/postgres": ["./src/backends/postgres/index.ts"],
       "@vonsteer/kiq/redis": ["./src/backends/redis/index.ts"],
       "@vonsteer/kiq/sqs": ["./src/backends/sqs/index.ts"],
+      "@vonsteer/kiq/sns": ["./src/backends/sqs/sns.ts"],
       "@vonsteer/kiq/s3": ["./src/payloads/s3.ts"],
       "@vonsteer/kiq/dashboard": ["./src/dashboard/index.ts"],
       "@vonsteer/kiq/bull": ["./src/compat/bull/index.ts"],

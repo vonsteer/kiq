@@ -1,20 +1,20 @@
 # Backends
 
-|                                   | Postgres                 | Redis or Valkey       | SQS with DynamoDB                            | SQS alone        |
-| --------------------------------- | ------------------------ | --------------------- | -------------------------------------------- | ---------------- |
-| Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together      | 350,000 bytes    |
-| Priorities                        | Yes                      | Yes                   | By level                                     | By level         |
-| Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                          | No               |
-| Wait for a result                 | Yes                      | Yes                   | Yes                                          | No               |
-| Rate limits                       | Yes                      | Yes                   | Yes                                          | No               |
-| Run a job now                     | Yes                      | Yes                   | Yes                                          | No               |
-| Pause a queue                     | Yes                      | Yes                   | Yes                                          | No               |
-| Keep the newest finished jobs     | Yes                      | Yes                   | [Opt-in](#keep-the-newest-jobs), costs extra | No               |
-| `deduplication`                   | Yes                      | Yes                   | Yes                                          | No               |
-| [Events](events.md)               | Yes                      | Yes                   | No                                           | No               |
-| [Flows](flows.md)                 | Yes                      | Yes                   | Yes                                          | No               |
-| `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                        | For 5 minutes    |
-| Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                                 | Workers, at once |
+|                                   | Postgres                 | Redis or Valkey       | SQS with DynamoDB                                 | SQS alone                                         |
+| --------------------------------- | ------------------------ | --------------------- | ------------------------------------------------- | ------------------------------------------------- |
+| Biggest payload                   | 64 MB                    | 64 MB                 | 350,000 bytes, data and result together           | 350,000 bytes                                     |
+| Priorities                        | Yes                      | Yes                   | By level                                          | By level                                          |
+| Read, list, count and cancel jobs | Yes                      | Yes                   | Yes                                               | No                                                |
+| Wait for a result                 | Yes                      | Yes                   | Yes                                               | No                                                |
+| Rate limits                       | Yes                      | Yes                   | Yes                                               | No                                                |
+| Run a job now                     | Yes                      | Yes                   | Yes                                               | No                                                |
+| Pause a queue                     | Yes                      | Yes                   | Yes                                               | No                                                |
+| Keep the newest finished jobs     | Yes                      | Yes                   | [Opt-in](#keep-the-newest-jobs), costs extra      | No                                                |
+| `deduplication`                   | Yes                      | Yes                   | Yes                                               | No                                                |
+| [Events](events.md)               | Yes                      | Yes                   | [Opt-in](#events-from-every-process), costs extra | [Opt-in](#events-from-every-process), costs extra |
+| [Flows](flows.md)                 | Yes                      | Yes                   | Yes                                               | No                                                |
+| `jobId` is unique                 | While the job is kept    | While the job is kept | While the job is kept                             | For 5 minutes                                     |
+| Finished jobs are deleted by      | Workers, when they claim | Key expiry            | DynamoDB TTL                                      | Workers, at once                                  |
 
 All of them have retries, schedules and delays of any length, and start a new job at once if a worker is idle. The same test suite, `test/conformance.ts`, runs on all of them. SQS runs it with DynamoDB.
 
@@ -217,7 +217,7 @@ With 100 receives and the default lease of 30 seconds, an unreadable message mov
 
 ### Create the queues and the table
 
-kiq never creates queues or tables, and doesn't need the permission to. Create them with Terraform, CDK or the AWS console, and pass their URLs to `sqsBackend`. They can have any name.
+kiq never creates queues or tables, and doesn't need the permission to. The one exception is the temporary queues for [events](#events-from-every-process), if you turn those on. Create them with Terraform, CDK or the AWS console, and pass their URLs to `sqsBackend`. They can have any name.
 
 |                       | Jobs queues                       | Delays queue  | Dead-letter queues, optional |
 | --------------------- | --------------------------------- | ------------- | ---------------------------- |
@@ -491,6 +491,93 @@ It also works a little differently from the other backends:
 - With a count over 10, only some jobs look for old ones, so a queue usually keeps up to about a tenth more.
 - If the index or the permission is missing, jobs still finish, and the worker emits an `error`.
 
+### Events from every process
+
+[`kiq.events()`](events.md) is off on SQS. SQS gives each message to one receiver, so it needs an SNS topic to reach every process. This costs extra, needs more permissions, and lets kiq create queues. The [events of a worker](workers.md#events) are free and need none of this, so use those if each worker only has to hear about its own jobs.
+
+To turn it on, create a FIFO topic, install `@aws-sdk/client-sns`, and pass `events`:
+
+```ts
+import { SNSClient } from '@aws-sdk/client-sns';
+import { snsEvents } from '@vonsteer/kiq/sns';
+
+const topicArn = 'arn:aws:sns:us-east-1:111122223333:kiq-events.fifo';
+
+const backend = sqsBackend({ ..., events: snsEvents({ client: new SNSClient(), sqs, topicArn }) });
+const kiq = createKiq({ backend, events: true });
+```
+
+Workers publish their events to the topic. Each process that listens creates a temporary SQS queue, subscribes it to the topic, and deletes both when it closes its last `kiq.events()`. The names of these queues start with `kiq-events-`, or with your own `queuePrefix`.
+
+**Extra cost.** You pay for each message that a worker publishes, and again for each process that listens. In `us-east-1`:
+
+| For each million jobs                     | Publishing | Each process that listens |
+| ----------------------------------------- | ---------- | ------------------------- |
+| At most, if every event is sent by itself | $0.60      | $3.02                     |
+| A worker that runs 10 jobs a second       | $0.06      | $0.31                     |
+| A worker that runs 100 jobs a second      | $0.01      | $0.03                     |
+
+These are calculated from the prices, for jobs with two events, `active` and `completed`. SNS and SQS also charge for the data, which is a few cents for each million jobs. Each process that listens costs about $0.09 a month while nothing happens. A busy worker pays less for each job because kiq sends the events of half a second together.
+
+All queues share the topic, so a process that listens to one quiet queue also pays for the events of the busy ones. Use a `kiq` and a topic of its own for a busy queue that nobody listens to, or leave `events` off there.
+
+**Extra permissions.** Workers need the first line, and processes that listen need the other two:
+
+| For                   | Actions                                                                                          | Resources                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| Workers               | `sns:Publish`                                                                                    | The topic                                     |
+| Processes that listen | `sns:Subscribe`, `Unsubscribe`, `ListSubscriptionsByTopic`                                       | The topic                                     |
+| Processes that listen | `sqs:CreateQueue`, `DeleteQueue`, `TagQueue`, `ListQueueTags`, `ReceiveMessage`, `DeleteMessage` | `arn:aws:sqs:<region>:<account>:kiq-events-*` |
+
+The permission to delete covers every queue whose name starts with the prefix, so give no other queue such a name.
+
+```hcl
+resource "aws_sns_topic" "events" {
+  name       = "kiq-events.fifo"
+  fifo_topic = true
+}
+
+data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
+
+data "aws_iam_policy_document" "publish_events" {
+  statement {
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.events.arn]
+  }
+}
+
+data "aws_iam_policy_document" "listen_to_events" {
+  statement {
+    actions   = ["sns:Subscribe", "sns:Unsubscribe", "sns:ListSubscriptionsByTopic"]
+    resources = [aws_sns_topic.events.arn]
+  }
+
+  statement {
+    actions = [
+      "sqs:CreateQueue",
+      "sqs:DeleteQueue",
+      "sqs:TagQueue",
+      "sqs:ListQueueTags",
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+    ]
+    resources = [
+      "arn:aws:sqs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:kiq-events-*",
+    ]
+  }
+}
+```
+
+It also works a little differently from the other backends:
+
+- Events come in up to about a second late, because they wait half a second to be sent together.
+- At most 100 processes can listen, which is the limit of a FIFO topic.
+- Events of one worker come in order. Events of two workers about the same job can change places.
+- If a process dies, its queue stays. The next process that starts to listen deletes queues that showed no sign of life for 5 minutes.
+- Call `await backend.close()` before the process exits. It waits until the temporary queue is deleted.
+- SNS doesn't encrypt a topic at rest unless you set a KMS key on it. Events never have the data of a job, but `retrying` and `failed` have the start of the error message.
+
 ## S3 payloads
 
 ```ts
@@ -520,6 +607,7 @@ Grant only these actions, on only these resources:
 | SQS, to start a redrive              | `sqs:SendMessage`                                                                   | Each queue you redrive to         |
 | DynamoDB                             | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`                  | The table                         |
 | DynamoDB, workers, with `keepCounts` | `dynamodb:Query`                                                                    | `<table ARN>/index/kept`          |
+| SNS and SQS, for events              | See [Events from every process](#events-from-every-process)                         |                                   |
 | S3 payloads                          | `s3:PutObject`, `s3:GetObject`                                                      | `arn:aws:s3:::<bucket>/<prefix>*` |
 
 Workers send messages too, when they give a job back or [can't hide it for a retry](#how-retries-work). Customer-managed KMS keys need their own permissions.

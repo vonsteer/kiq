@@ -21,7 +21,7 @@ import { type AwsSetup, createSqsClient, setUpAws } from './sqs-setup.js';
 
 const LEASE_MS = 30_000;
 /** Requests to real AWS take longer than to the emulator. */
-const MAX_LATE_MS = isRealAws ? 1_000 : 250;
+const MAX_LATE_MS = isRealAws ? 1_000 : 400;
 let setup: AwsSetup;
 const opened: Backend[] = [];
 

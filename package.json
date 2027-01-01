@@ -82,6 +82,16 @@
         "default": "./dist/backends/sqs/index.cjs"
       }
     },
+    "./sns": {
+      "import": {
+        "types": "./dist/backends/sqs/sns.d.ts",
+        "default": "./dist/backends/sqs/sns.js"
+      },
+      "require": {
+        "types": "./dist/backends/sqs/sns.d.cts",
+        "default": "./dist/backends/sqs/sns.cjs"
+      }
+    },
     "./s3": {
       "import": {
         "types": "./dist/payloads/s3.d.ts",
@@ -157,6 +167,7 @@
   "peerDependencies": {
     "@aws-sdk/client-dynamodb": "^3.0.0",
     "@aws-sdk/client-s3": "^3.0.0",
+    "@aws-sdk/client-sns": "^3.0.0",
     "@aws-sdk/client-sqs": "^3.0.0",
     "@aws-sdk/lib-dynamodb": "^3.0.0",
     "@nestjs/common": "^10.0.0 || ^11.0.0 || ^12.0.0",
@@ -170,6 +181,9 @@
       "optional": true
     },
     "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/client-sns": {
       "optional": true
     },
     "@aws-sdk/client-sqs": {
@@ -201,6 +215,7 @@
     "@arethetypeswrong/cli": "^0.18.6",
     "@aws-sdk/client-dynamodb": "^3.1199.0",
     "@aws-sdk/client-s3": "^3.1199.0",
+    "@aws-sdk/client-sns": "^3.1200.0",
     "@aws-sdk/client-sqs": "^3.1199.0",
     "@aws-sdk/lib-dynamodb": "^3.1199.0",
     "@biomejs/biome": "^2.6.12",
