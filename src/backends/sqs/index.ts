@@ -13,6 +13,7 @@ import { lightMode } from './light.js';
 import { createMail } from './mail.js';
 import { type Mode, withReceives } from './mode.js';
 import { createRows, type Rows } from './rows.js';
+import type { SnsEvents } from './sns.js';
 import { trackedMode } from './tracked.js';
 
 export { tableDefinition, ttlAttribute } from './table.js';
@@ -40,6 +41,8 @@ export interface SqsBackendOptions {
   deadLettersUrl?: (queue: string) => string;
   /** Keeps a row per job in DynamoDB, for everything SQS can't tell. `except` lists queues to leave out. */
   tracking?: SqsTrackingOptions;
+  /** `snsEvents()` of `@vonsteer/kiq/sns`, for `kiq.events()`. Costs extra and needs more permissions. */
+  events?: SnsEvents;
 }
 
 /** The attributes of the FIFO queues that `jobsUrl` and `deadLettersUrl` return. */
@@ -55,7 +58,7 @@ const CLAIM_WAIT_MS = 100;
 
 /** Sends jobs through SQS, and keeps their state in DynamoDB for the queues that are tracked. */
 export function sqsBackend(options: SqsBackendOptions): Backend {
-  const { client, delaysUrl, deadLettersUrl, tracking } = options;
+  const { client, delaysUrl, deadLettersUrl, tracking, events } = options;
   const levels = createLevels(options);
   const mail = createMail({ client, jobsUrl: levels.urlOf, delaysUrl, deadLettersUrl });
   const bell = createBell();
@@ -147,6 +150,7 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
       flows: tracking !== undefined,
       keepCounts: tracking?.keepCounts === true,
       batchesAdds: true,
+      events: events !== undefined,
     },
 
     async add(job) {
@@ -203,6 +207,9 @@ export function sqsBackend(options: SqsBackendOptions): Backend {
     },
 
     ...(rows && { children: rows.children }),
-    close: stop,
+    ...(events && { events }),
+    async close() {
+      await Promise.all([stop(), events?.close()]);
+    },
   };
 }

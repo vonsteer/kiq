@@ -17,6 +17,7 @@ export default defineConfig({
     'src/index.ts',
     'src/backends/{postgres,redis,sqs}/index.ts',
     'src/backends/valkey.ts',
+    'src/backends/sqs/sns.ts',
     'src/payloads/s3.ts',
     'src/dashboard/index.ts',
     'src/compat/{bull,bullmq}/index.ts',

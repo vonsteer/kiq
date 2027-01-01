@@ -39,5 +39,5 @@ Sending an event never holds up its job. If it can't be sent, kiq logs the error
 
 - **Postgres** sends events with `NOTIFY`, and listens on the connection that wakes the workers. `NOTIFY` takes a short lock on the whole database, so a process sends the events that are waiting in one query. It doesn't work behind PgBouncer in transaction mode, and `createKiq` throws if the pool has `max: 1`.
 - **Redis and Valkey** use pub/sub, on the connection that wakes the workers.
-- **SQS** can't send a message to every process, so `createKiq` throws `KiqUnsupportedError`. Use the events of the worker there.
+- **SQS** needs an SNS topic, more permissions, and [costs extra for each event](backends.md#events-from-every-process). Without the topic, `createKiq` throws `KiqUnsupportedError`. The events of the worker are free there.
 - **Memory** has events within the process.

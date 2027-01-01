@@ -23,6 +23,8 @@ export const aws: { region: string; endpoint?: string; credentials?: (typeof emu
 
 export const isRealAws: boolean = awsAccount !== undefined;
 
+export const snsArn: string = `arn:aws:sns:${aws.region}:${awsAccount ?? emulator.credentials.accessKeyId}`;
+
 export const sqsUrl: string = awsAccount
   ? `https://sqs.${region}.amazonaws.com/${awsAccount}`
   : `${emulator.endpoint}/${emulator.credentials.accessKeyId}`;

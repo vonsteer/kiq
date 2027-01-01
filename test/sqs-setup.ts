@@ -6,9 +6,11 @@ import {
   DynamoDBClient,
   waitUntilTableExists,
 } from '@aws-sdk/client-dynamodb';
+import { CreateTopicCommand, DeleteTopicCommand, SNSClient } from '@aws-sdk/client-sns';
 import { CreateQueueCommand, GetQueueAttributesCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { snsEvents } from '@vonsteer/kiq/sns';
 import { jobsQueueAttributes, type SqsBackendOptions, tableDefinition } from '@vonsteer/kiq/sqs';
-import { aws, isRealAws, sqsUrl } from './env.ts';
+import { aws, isRealAws, snsArn, sqsUrl } from './env.ts';
 
 /** How long AWS may take before a new queue answers. */
 const NEW_QUEUE_MS = isRealAws ? 1_000 : 0;
@@ -17,8 +19,10 @@ export interface AwsSetup {
   options: SqsBackendOptions & Required<Pick<SqsBackendOptions, 'tracking'>>;
   sqs: SQSClient;
   dynamo: DynamoDBClient;
+  sns: SNSClient;
+  topicArn: string;
   table: string;
-  /** Creates the table and the delays queue. */
+  /** Creates the table, the delays queue and the topic. */
   create(): Promise<void>;
   /** Creates a FIFO queue for each priority level. */
   createQueue(queue: string, levels?: number): Promise<void>;
@@ -45,8 +49,10 @@ export function createSqsClient(): SQSClient {
 export function connectAws(name: string): AwsSetup {
   const sqs = createSqsClient();
   const dynamo = new DynamoDBClient(aws);
+  const sns = new SNSClient(aws);
   const urlOf = (queue: string): string => `${sqsUrl}/${queue}`;
   const table = `kiq-test-${name}`;
+  const topicArn = `${snsArn}:${table}.fifo`;
   const delays = `kiq-test-delays-${name}`;
   const jobsUrl = (queue: string, level = 0): string => urlOf(`${nameOf(queue, level)}.fifo`);
   return {
@@ -55,11 +61,13 @@ export function connectAws(name: string): AwsSetup {
       jobsUrl,
       delaysUrl: urlOf(delays),
       tracking: { client: dynamo, table, keepCounts: true },
+      events: snsEvents({ client: sns, sqs, topicArn, queuePrefix: 'kiq-test-events-' }),
     },
-    ...{ sqs, dynamo, table },
+    ...{ sqs, dynamo, sns, topicArn, table },
     async create() {
       await dynamo.send(new CreateTableCommand(tableDefinition(table, { keepCounts: true })));
       await sqs.send(new CreateQueueCommand({ QueueName: delays }));
+      await sns.send(new CreateTopicCommand({ Name: `${table}.fifo`, Attributes: { FifoTopic: 'true' } }));
       await waitUntilTableExists({ client: dynamo, minDelay: 1, maxWaitTime: 60 }, { TableName: table });
     },
     async createQueue(queue, levels = 1) {
@@ -80,6 +88,8 @@ export function connectAws(name: string): AwsSetup {
     },
     async close() {
       await dynamo.send(new DeleteTableCommand({ TableName: table }));
+      await sns.send(new DeleteTopicCommand({ TopicArn: topicArn }));
+      sns.destroy();
       sqs.destroy();
       dynamo.destroy();
     },

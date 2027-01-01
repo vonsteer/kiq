@@ -97,6 +97,7 @@ Each has a `code`, so you can check it without the class.
 | `@vonsteer/kiq/redis`         | `redisBackend`                                     | `ioredis`                                                                  |
 | `@vonsteer/kiq/valkey`        | `valkeyBackend`                                    | `iovalkey`                                                                 |
 | `@vonsteer/kiq/sqs`           | `sqsBackend`                                       | `@aws-sdk/client-sqs` and `@aws-sdk/lib-dynamodb`, also without `tracking` |
+| `@vonsteer/kiq/sns`           | `snsEvents`                                        | `@aws-sdk/client-sns` and `@aws-sdk/client-sqs`                            |
 | `@vonsteer/kiq/s3`            | `s3Payloads`                                       | `@aws-sdk/client-s3`                                                       |
 | `@vonsteer/kiq/dashboard`     | `createDashboard`. See [Dashboard](dashboard.md)   |                                                                            |
 | `@vonsteer/kiq/bull`          | `Queue` and `Job` of Bull                          |                                                                            |

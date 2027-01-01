@@ -18,7 +18,7 @@ export interface ConformanceSetup {
 
 const LONG_LEASE = 30_000;
 const SHORT_LEASE = 1_000;
-const DEADLINE = isRealAws ? 30_000 : 8_000;
+export const DEADLINE: number = isRealAws ? 30_000 : 8_000;
 const FRESH = { attemptsMade: 0, stalledCount: 0 };
 
 export function newJob(args: { queue: string; id?: string; data?: unknown; opts?: JobOptions }): NewJob {

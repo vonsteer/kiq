@@ -33,7 +33,7 @@ export function decodeJob(raw: unknown): JobRecord {
 }
 
 /** Runs a decoder, and returns nothing for a corrupt job, so one can't hide the others in a list. */
-export function skipCorrupt(decode: () => JobRecord): JobRecord[] {
+export function skipCorrupt<T>(decode: () => T): T[] {
   try {
     return [decode()];
   } catch (error) {
